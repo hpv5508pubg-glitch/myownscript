@@ -18,8 +18,47 @@ shared.__SarHub_SilentAim = shared.__SarHub_SilentAim or {
 	active = false,
 	targetPos = nil,
 	origin = nil,
+	gravity = DEFAULT_GRAVITY,
+	predicted = false,
 	source = nil,
 }
+
+local function computeAimDirection(shootOrigin, st)
+	local tpos = st.targetPos
+	if not (shootOrigin and tpos) then
+		return nil, nil
+	end
+	local aimPoint = tpos
+	local delta = aimPoint - shootOrigin
+	local dist = delta.Magnitude
+	if dist <= 0.01 then
+		return nil, nil
+	end
+	if not st.predicted and (st.gravity or 0) > 0 then
+		local spd = math.max(st.speed or DEFAULT_SPEED, 1)
+		local flightT = dist / spd
+		aimPoint = aimPoint + Vector3.new(0, 0.5 * st.gravity * flightT * flightT, 0)
+		delta = aimPoint - shootOrigin
+		dist = delta.Magnitude
+		if dist <= 0.01 then
+			return nil, nil
+		end
+	end
+	return delta / dist, aimPoint
+end
+
+local function isShooterOriginVec(vec, refOrigin, camOrigin)
+	if typeof(vec) ~= "Vector3" then
+		return false
+	end
+	if refOrigin and (vec - refOrigin).Magnitude <= 28 then
+		return true
+	end
+	if camOrigin and (vec - camOrigin).Magnitude <= 28 then
+		return true
+	end
+	return false
+end
 
 local function redirectVecTable(tbl, origin, targetPos)
 	local dir = targetPos - origin
@@ -73,23 +112,47 @@ local function installSilentAimHook(ctx)
 				or nl:find("throw", 1, true) then
 				local args = table.pack(...)
 				local cam = Workspace.CurrentCamera
-				local origin = st.origin or (cam and cam.CFrame.Position) or Vector3.zero
-				local tpos = st.targetPos
-				local dir = tpos - origin
-				if dir.Magnitude > 0.01 then
-					local unitDir = dir.Unit
+				local camOrigin = cam and cam.CFrame.Position or nil
+				local lpChar = lplr and lplr.Character
+				local lpRoot = lpChar and (lpChar.PrimaryPart or lpChar:FindFirstChild("HumanoidRootPart"))
+				local rootOrigin = lpRoot and lpRoot.Position or st.origin or camOrigin
+
+				-- BedWars ProjectileFire(tool, ammoType, projectileType, origin, targetPos, velocity, drawId, meta, firedAt):
+				-- preserve args[4] (origin!) so server validation succeeds and a real projectile spawns.
+				if args.n >= 6 and typeof(args[1]) == "Instance" and type(args[2]) == "string"
+					and typeof(args[4]) == "Vector3" and typeof(args[5]) == "Vector3" and typeof(args[6]) == "Vector3" then
+					local shootOrigin = args[4]
+					local unitDir, aimPoint = computeAimDirection(shootOrigin, st)
+					if unitDir then
+						args[5] = aimPoint
+						args[6] = unitDir * args[6].Magnitude
+					end
+				else
+					local shootOrigin = st.origin or rootOrigin or camOrigin or Vector3.zero
 					for i = 1, args.n do
 						local a = args[i]
-						if typeof(a) == "Vector3" then
-							if a.Magnitude > 10 then
-								args[i] = unitDir * a.Magnitude
-							elseif math.abs(a.Magnitude - 1) < 0.08 then
-								args[i] = unitDir
+						if typeof(a) == "Vector3" and isShooterOriginVec(a, rootOrigin, camOrigin) then
+							shootOrigin = a
+							break
+						end
+					end
+					local unitDir, aimPoint = computeAimDirection(shootOrigin, st)
+					if unitDir then
+						for i = 1, args.n do
+							local a = args[i]
+							if typeof(a) == "Vector3" then
+								if isShooterOriginVec(a, rootOrigin, camOrigin) then
+									-- never overwrite world-space shooter spawn origin
+								elseif a.Magnitude > 10 then
+									args[i] = unitDir * a.Magnitude
+								elseif math.abs(a.Magnitude - 1) < 0.08 then
+									args[i] = unitDir
+								end
+							elseif typeof(a) == "CFrame" then
+								args[i] = CFrame.lookAt(a.Position, aimPoint)
+							elseif type(a) == "table" then
+								redirectVecTable(a, shootOrigin, aimPoint)
 							end
-						elseif typeof(a) == "CFrame" then
-							args[i] = CFrame.lookAt(a.Position, tpos)
-						elseif type(a) == "table" then
-							redirectVecTable(a, origin, tpos)
 						end
 					end
 				end
@@ -132,9 +195,9 @@ local function installSilentAimHook(ctx)
 				if st and st.active and st.targetPos and type(res) == "table" and typeof(res.initialVelocity) == "Vector3" then
 					local origin = typeof(shootPos) == "Vector3" and shootPos or st.origin
 					if origin then
-						local dir = st.targetPos - origin
-						if dir.Magnitude > 0.01 then
-							res.initialVelocity = dir.Unit * res.initialVelocity.Magnitude
+						local unitDir = computeAimDirection(origin, st)
+						if unitDir then
+							res.initialVelocity = unitDir * res.initialVelocity.Magnitude
 						end
 					end
 				end
@@ -408,7 +471,8 @@ return {
 
 					local bestEnt, bestAngle, bestAimPos = nil, halfFovRad, nil
 					for _, ent in ipairs((entitylib and entitylib.List) or {}) do
-						if ent and ent.Targetable and ent.RootPart and ent.Humanoid and ent.Humanoid.Health > 0 then
+						if ent and ent.Targetable and ent.RootPart and ent.Humanoid and ent.Humanoid.Health > 0
+							and not (entitylib.isFriendlyNpc and entitylib.isFriendlyNpc(ent.Character, lplr)) then
 							local isPlayer = ent.Player ~= nil
 							if (isPlayer and allowPlayers) or (not isPlayer and allowNpcs) then
 								local aimPart = getAimPart(ent, partChoice)
@@ -447,8 +511,9 @@ return {
 						return
 					end
 
+					local isPredicted = (predictionToggle and predictionToggle.enabled and prediction and type(prediction.SolveTrajectory) == "function") and true or false
 					local targetPos = bestAimPos
-					if predictionToggle and predictionToggle.enabled and prediction and type(prediction.SolveTrajectory) == "function" then
+					if isPredicted then
 						local root = bestEnt.RootPart
 						local vel = root.AssemblyLinearVelocity or root.Velocity or Vector3.zero
 						local offset = bestAimPos - root.Position
@@ -469,6 +534,8 @@ return {
 						)
 						if solved then
 							targetPos = solved
+						else
+							isPredicted = false
 						end
 					end
 
@@ -479,7 +546,7 @@ return {
 
 					lastBestPos = targetPos
 					if ctx.targetinfo and ctx.targetinfo.Targets then
-						ctx.targetinfo.Targets[bestEnt] = tick() + 1
+						ctx.targetinfo.Targets[bestEnt] = os.clock() + 1
 					end
 
 					local curMode = modeDropdown and modeDropdown.value or "Hybrid"
@@ -489,6 +556,9 @@ return {
 						st.active = true
 						st.targetPos = targetPos
 						st.origin = origin
+						st.speed = speed
+						st.gravity = gravity
+						st.predicted = isPredicted
 						st.source = "ProjectileAimbot"
 					else
 						clearSilentState()

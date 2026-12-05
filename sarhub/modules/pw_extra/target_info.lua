@@ -16,11 +16,11 @@ local NPC_AVATARS = {
 }
 local NPC_AVATAR_LIST = { "Gather Bot", "Target Dummy", "Headhunt Skull", "Voidware Bot" }
 
-local function nowFor(expire)
+local function nowFor(expire, clockNow)
 	if expire > 1e8 and type(tick) == "function" then
 		return tick()
 	end
-	return os.clock()
+	return clockNow or os.clock()
 end
 
 local function healthColor(percent)
@@ -246,6 +246,8 @@ function TargetInfoMod.Init(ctx)
 	local aimRange = 300
 	local aimFov = 15
 	local playerLinger = 1.5
+	local ignoreFriendly = true
+	local targetsFilter = nil
 	local lastTarget = nil
 	local lastHealth = nil
 	local hurtAlpha = 0
@@ -295,17 +297,45 @@ function TargetInfoMod.Init(ctx)
 		return selectedNpcAvatar
 	end
 
-	local function getEntityList()
+	local function resolveEntityLib()
 		local lib = ctx.entitylib or ctx.entities
+		if type(lib) == "table" then return lib end
+		local vape = ctx.vape or (shared and shared.vape)
+		return vape and vape.Libraries and vape.Libraries.entity or nil
+	end
+
+	local function getEntityList()
+		local lib = resolveEntityLib()
 		if type(lib) == "table" and type(lib.List) == "table" then
 			return lib.List
 		end
-		local vape = ctx.vape or (shared and shared.vape)
-		local vEnt = vape and vape.Libraries and vape.Libraries.entity
-		if type(vEnt) == "table" and type(vEnt.List) == "table" then
-			return vEnt.List
-		end
 		return nil
+	end
+
+	local function isAllowedTarget(e)
+		if not e then return false end
+		local d = resolveTargetData(e)
+		if not d then return false end
+		local isPlayer = (d.player ~= nil)
+		if targetsFilter then
+			if isPlayer and targetsFilter.players and targetsFilter.players.enabled == false then
+				return false
+			end
+			if (not isPlayer) and targetsFilter.npcs and targetsFilter.npcs.enabled == false then
+				return false
+			end
+		end
+		if ignoreFriendly then
+			if type(e) == "table" and e.Targetable == false then
+				return false
+			end
+			local lib = resolveEntityLib()
+			local viewer = ctx.lplr or Players.LocalPlayer
+			if (not isPlayer) and d.character and lib and type(lib.isFriendlyNpc) == "function" and lib.isFriendlyNpc(d.character, viewer) then
+				return false
+			end
+		end
+		return true
 	end
 
 	local function scanAimAndHits(self, now)
@@ -319,6 +349,7 @@ function TargetInfoMod.Init(ctx)
 		local cam = Workspace and Workspace.CurrentCamera
 		local origin = cam and cam.CFrame.Position
 		local look = cam and cam.CFrame.LookVector
+		local allowThroughWalls = targetsFilter and targetsFilter.walls and targetsFilter.walls.enabled == true
 
 		-- Clear previous frame's aim-only NPCs; if still aimed or hit this frame, they'll be re-added.
 		for npcEntity in pairs(npcAimActive) do
@@ -336,7 +367,7 @@ function TargetInfoMod.Init(ctx)
 			if hitRes and hitRes.Instance then
 				for _, e in ipairs(list) do
 					local char = e.Character or e.Model
-					if char and hitRes.Instance:IsDescendantOf(char) then
+					if char and hitRes.Instance:IsDescendantOf(char) and isAllowedTarget(e) then
 						aimedEntity = e
 						break
 					end
@@ -347,7 +378,7 @@ function TargetInfoMod.Init(ctx)
 		-- 2. Tight FOV cone fallback + HP drop combat hit detection
 		for _, e in ipairs(list) do
 			local hum = e.Humanoid or (e.Character and e.Character:FindFirstChildOfClass("Humanoid"))
-			if hum and hum.Health > 0 then
+			if hum and hum.Health > 0 and isAllowedTarget(e) then
 				local prev = hpMem[hum]
 				hpMem[hum] = hum.Health
 				if prev and hum.Health < prev - 0.01 then
@@ -368,7 +399,7 @@ function TargetInfoMod.Init(ctx)
 							local ang = math.deg(math.acos(math.clamp(look:Dot(to.Unit), -1, 1)))
 							if ang <= (aimFov * 0.5) and ang < bestAng then
 								local visible = true
-								if rayParams and Workspace.Raycast then
+								if not allowThroughWalls and rayParams and Workspace.Raycast then
 									local char = e.Character or e.Model
 									rayParams.FilterDescendantsInstances = lchar and { lchar, char, cam } or { char, cam }
 									local wallHit = Workspace:Raycast(origin, to, rayParams)
@@ -456,7 +487,7 @@ function TargetInfoMod.Init(ctx)
 		local bestExpire = -math.huge
 
 		for entity, expire in pairs(self.Targets) do
-			if type(expire) ~= "number" or expire < nowFor(expire) then
+			if type(expire) ~= "number" or expire < nowFor(expire, now) or not isAllowedTarget(entity) then
 				self.Targets[entity] = nil
 			elseif expire > bestExpire then
 				bestExpire = expire
@@ -528,8 +559,18 @@ function TargetInfoMod.Init(ctx)
 		about = "Target Info overlay card (dark-navy + electric-blue).",
 		default = false,
 		toggled = function(on)
+			if overlay._raw and not overlay._raw.Pinned then
+				if type(overlay._raw.Pin) == "function" then
+					pcall(overlay._raw.Pin, overlay._raw)
+				else
+					overlay._raw.Pinned = true
+				end
+			end
 			if overlay.switch then
 				overlay.switch.enabled = on
+			end
+			if overlay._raw and type(overlay._raw.Update) == "function" then
+				pcall(overlay._raw.Update, overlay._raw)
 			end
 			if on then
 				if not renderConn then
@@ -547,6 +588,22 @@ function TargetInfoMod.Init(ctx)
 					renderConn = nil
 				end
 				targetinfo:Reset()
+			end
+		end,
+	})
+
+	targetsFilter = mod:targets({
+		players = true,
+		npcs = true,
+		walls = false,
+	})
+
+	mod:toggle("Ignore Friendly", {
+		default = true,
+		toggled = function(on)
+			ignoreFriendly = on
+			if mod.enabled then
+				targetinfo:Update(0)
 			end
 		end,
 	})

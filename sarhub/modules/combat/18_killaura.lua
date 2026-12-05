@@ -82,12 +82,16 @@ local function ExecuteKillauraHit3684(ctx)
 
 	if (hitState.handHeld and hitState.handHeld(sword.tool)) or (hitState.itemClaimHeld and hitState.itemClaimHeld()) then
 		local handInv = ctx.handInvValue
-		if not handInv or handInv.Value ~= sword.tool then return end
+		local liveTool = handInv and handInv.Value
+		if not liveTool or (liveTool ~= sword.tool and liveTool.Name ~= sword.tool.Name) then return end
 	end
 
 	local gap = hitState.Gap
 	local swordName = sword.tool.Name
 	local lastAttack = ctx.getLastAttack()
+	if type(lastAttack) ~= "number" or lastAttack > serverNow then
+		lastAttack = hitState.LastAttackClock or 0
+	end
 	local allowSpin = false
 	local interval
 
@@ -147,9 +151,11 @@ local function ExecuteKillauraHit3684(ctx)
 		end
 
 		if clockNow < hitState.FhHoldUntil then continue end
+		local liveHandTool = ctx.handInvValue and ctx.handInvValue.Value or nil
 		if ctx.requireEquipped.enabled and (usePred or hitState.FhOwn) then
-			if not ctx.handInvValue or ctx.handInvValue.Value ~= sword.tool then continue end
+			if not liveHandTool or (liveHandTool ~= sword.tool and liveHandTool.Name ~= sword.tool.Name) then continue end
 		end
+		local activeWeapon = liveHandTool or sword.tool
 
 		if target.Humanoid.FloorMaterial ~= Enum.Material.Air or math.random(1, 100) <= hitChance then
 			local swingObj = ctx.getSwingObj()
@@ -161,8 +167,13 @@ local function ExecuteKillauraHit3684(ctx)
 			local delta = tRoot.Position - origin
 			local dist = delta.Magnitude
 			local dir = dist > 0 and (delta / dist) or Vector3.zero
-			local selfPos = origin + ((swingRange > 14 + weaponReach and dist > 14.4 + weaponReach) and dir * (dist - 14 - weaponReach) or Vector3.zero)
-			local camPos = origin + dir * math.min(dist, 18 + weaponReach)
+			local maxServerReach = math.max(14.0, (weaponReach or 14.4) - 0.4)
+			local selfPos = (dist > maxServerReach) and (origin + dir * math.min(dist - maxServerReach, 8.0)) or origin
+			local tPivot = tChar:GetPivot().Position
+			local cam = ctx.workspace and ctx.workspace.CurrentCamera
+			local rayCam = (cam and (cam.CFrame.Position - selfPos).Magnitude <= 16) and cam.CFrame.Position or (selfPos + Vector3.new(0, 1.5, 0))
+			local rayVec = tPivot - rayCam
+			local rayDir = rayVec.Magnitude > 0.01 and rayVec.Unit or dir
 
 			ctx.noteAttackStep(serverNow, gap, swordName, hitState.Synchronized, lastAttack, interval)
 			hitState.LastAttackClock, hitState.LastRateHit = serverNow, serverNow
@@ -173,11 +184,11 @@ local function ExecuteKillauraHit3684(ctx)
 			hitState.attackReachUpdate = clockNow + 1
 
 			local rayData = ctx.attackPayload.validate.raycast
-			rayData.cameraPosition.value = camPos
-			rayData.cursorDirection.value = CFrame.lookAt(selfPos, camPos).LookVector
-			ctx.attackPayload.validate.targetPosition.value = tChar:GetPivot().Position
+			rayData.cameraPosition.value = rayCam
+			rayData.cursorDirection.value = rayDir
+			ctx.attackPayload.validate.targetPosition.value = tPivot
 			ctx.attackPayload.validate.selfPosition.value = selfPos
-			ctx.attackPayload.weapon = sword.tool
+			ctx.attackPayload.weapon = activeWeapon
 			ctx.attackPayload.entityInstance = tChar
 
 			if not ctx.rateGate or not ctx.rateGate(ctx.swordRemote) then

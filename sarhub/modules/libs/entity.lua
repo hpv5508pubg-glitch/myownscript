@@ -872,11 +872,90 @@ local function waitForChildOfType(obj, name, timeout, prop, wanted)
 	return returned
 end
 
+local FRIENDLY_NPC_PATTERNS = {
+	"friendly", "shopkeeper", "merchant", "upgrade", "armory", "banker", "healer", "guide"
+}
+
+local function matchesFriendlyName(text)
+	if type(text) ~= "string" or text == "" then return false end
+	local lower = text:lower()
+	for _, pat in FRIENDLY_NPC_PATTERNS do
+		if lower:find(pat, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+entitylib.isFriendlyNpc = function(char, viewer)
+	if typeof(char) ~= "Instance" or not char:IsA("Model") then return false end
+	if playersService:GetPlayerFromCharacter(char) then return false end
+
+	local isDummy = char:HasTag("trainingRoomDummy")
+		or char:GetAttribute("TrainingRoomDummy") ~= nil
+		or char.Name:lower():find("dummy", 1, true) ~= nil
+	if char:HasTag("inventory-entity") and not (char:HasTag("Monster") or isDummy) then
+		return true
+	end
+
+	if char:GetAttribute("NoAttack") == true
+		or char:GetAttribute("Friendly") == true
+		or char:GetAttribute("IsFriendly") == true
+		or char:GetAttribute("FriendlyDummy") == true then
+		return true
+	end
+
+	local me = viewer or lplr
+	local myTeamAttr = me and me:GetAttribute("Team")
+	local ownerAttr = tonumber(char:GetAttribute("PlayerUserId") or char:GetAttribute("OwnerUserId") or char:GetAttribute("Owner"))
+	if ownerAttr then
+		if me and ownerAttr == me.UserId then return true end
+		local ownerPlr = playersService:GetPlayerByUserId(ownerAttr)
+		if ownerPlr and me then
+			local ownerTeamAttr = ownerPlr:GetAttribute("Team")
+			if (myTeamAttr ~= nil and ownerTeamAttr == myTeamAttr) or (me.Team and ownerPlr.Team == me.Team) then
+				return true
+			end
+		end
+	end
+
+	local theirTeam = char:GetAttribute("Team")
+	if theirTeam ~= nil then
+		if myTeamAttr ~= nil and tostring(theirTeam) == tostring(myTeamAttr) then return true end
+		if me and me.Team and tostring(theirTeam) == tostring(me.Team.Name) then return true end
+		if matchesFriendlyName(tostring(theirTeam)) then return true end
+	end
+
+	if matchesFriendlyName(char.Name) then return true end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum and matchesFriendlyName(hum.DisplayName) then return true end
+
+	local bbg = char:FindFirstChildWhichIsA("BillboardGui", true)
+	if bbg then
+		for _, desc in bbg:GetDescendants() do
+			if desc:IsA("TextLabel") and matchesFriendlyName(desc.Text) then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
 entitylib.targetCheck = function(entity)
 	if entity.TeamCheck then
 		return entity:TeamCheck()
 	end
-	if entity.NPC then return true end
+	if entity.NPC then
+		return not entitylib.isFriendlyNpc(entity.Character, lplr)
+	end
+	if entity.Player then
+		local myAttr = lplr:GetAttribute('Team')
+		local theirAttr = entity.Player:GetAttribute('Team')
+		if myAttr ~= nil and theirAttr ~= nil then
+			return myAttr ~= theirAttr
+		end
+	end
 	if not lplr.Team then return true end
 	if not entity.Player.Team then return true end
 	if entity.Player.Team ~= lplr.Team then return true end
@@ -1586,6 +1665,13 @@ entitylib.addEntity = function(char, plr, teamfunc, spawntime)
 						entitylib.Events.EntityUpdated:Fire(entity)
 					end))
 				end
+				if not plr and char.AttributeChanged then
+					table.insert(entity.Connections, char.AttributeChanged:Connect(function(attr)
+						if attr == 'Team' or attr == 'NoAttack' or attr == 'Friendly' or attr == 'IsFriendly' or attr == 'FriendlyDummy' or attr == 'PlayerUserId' or attr == 'TrainingRoomDummy' then
+							entitylib.updateEntity(entity, true)
+						end
+					end))
+				end
 
 				local index = #entitylib.List + 1
 				entitylib.List[index] = entity
@@ -1688,6 +1774,16 @@ entitylib.addPlayer = function(plr)
 			entitylib.removeEntity(char, plr == lplr)
 		end),
 		plr:GetPropertyChangedSignal('Team'):Connect(function()
+			if plr == lplr then
+				for _, entity in entitylib.List do
+					entitylib.updateEntity(entity, true)
+				end
+			else
+				local entity = entitylib.getEntity(plr)
+				if entity then entitylib.updateEntity(entity, true) end
+			end
+		end),
+		plr:GetAttributeChangedSignal('Team'):Connect(function()
 			if plr == lplr then
 				for _, entity in entitylib.List do
 					entitylib.updateEntity(entity, true)

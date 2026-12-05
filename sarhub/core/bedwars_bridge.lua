@@ -160,6 +160,8 @@ function bridge.probeLiveBedwars(safeRequire)
 		and easyGames.knit.src:FindFirstChild("Knit") and easyGames.knit.src.Knit:FindFirstChild("KnitClient"))
 
 	probed.Client = remotesMod and remotesMod.default and remotesMod.default.Client or nil
+	probed.NetManaged = (nodeMods and nodeMods:FindFirstChild("@rbxts") and nodeMods["@rbxts"]:FindFirstChild("net")
+		and nodeMods["@rbxts"].net:FindFirstChild("out") and nodeMods["@rbxts"].net.out:FindFirstChild("_NetManaged")) or nil
 	probed.ItemMeta = itemMetaMod and itemMetaMod.items or nil
 	probed.ProjectileMeta = projMetaMod and projMetaMod.ProjectileMeta or nil
 	probed.InvUtil = invUtilMod and invUtilMod.InventoryUtil or nil
@@ -308,19 +310,68 @@ function bridge.buildRuntimeContext(opts)
 		end
 	end
 
-	-- shortcut: fallback mock bedwars table keeps standalone hub runnable outside live BedWars places
+	local function resolveNetManaged(remoteName)
+		local folder = probed.NetManaged
+		if not folder then
+			local rbx = ReplicatedStorage:FindFirstChild("rbxts_include")
+			local nm = rbx and rbx:FindFirstChild("node_modules")
+			local rb = nm and nm:FindFirstChild("@rbxts")
+			local net = rb and rb:FindFirstChild("net")
+			local out = net and net:FindFirstChild("out")
+			folder = out and out:FindFirstChild("_NetManaged")
+			if folder then probed.NetManaged = folder end
+		end
+		if not folder or type(remoteName) ~= "string" then return nil end
+		local inst = folder:FindFirstChild(remoteName)
+		if not inst then
+			for sub in remoteName:gmatch("[^/]+") do
+				inst = (inst or folder):FindFirstChild(sub)
+				if not inst then break end
+			end
+		end
+		return inst
+	end
+
+	local fallbackClient = {
+		Get = function(_, remoteName)
+			local inst = resolveNetManaged(remoteName)
+			if inst then
+				return {
+					instance = inst,
+					SendToServer = function(_, ...)
+						if inst:IsA("RemoteFunction") then
+							return inst:InvokeServer(...)
+						end
+						return inst:FireServer(...)
+					end,
+					CallServer = function(_, ...)
+						if inst:IsA("RemoteFunction") then
+							return inst:InvokeServer(...)
+						end
+						return inst:FireServer(...)
+					end,
+					CallServerAsync = function(_, ...)
+						if inst:IsA("RemoteFunction") then
+							return inst:InvokeServer(...)
+						end
+						return inst:FireServer(...)
+					end,
+				}
+			end
+			return {
+				SendToServer = function() log.logMsg("INFO", "MockRemote", "Send(" .. tostring(remoteName) .. ")") end,
+				CallServer = function() return nil end,
+				CallServerAsync = function() return nil end,
+			}
+		end,
+	}
+
 	local bedwars = setmetatable({
 		ItemMeta = probed.ItemMeta or {},
 		ProjectileMeta = probed.ProjectileMeta or {},
-		Client = probed.Client or {
-			Get = function(_, remoteName)
-				return {
-					SendToServer = function() log.logMsg("INFO", "MockRemote", "Send(" .. tostring(remoteName) .. ")") end,
-					CallServer = function() return nil end,
-					CallServerAsync = function() return nil end,
-				}
-			end,
-		},
+		NetManaged = probed.NetManaged,
+		ResolveNetManaged = resolveNetManaged,
+		Client = probed.Client or fallbackClient,
 		Store = probed.Store or { getState = function() return store end, changed = bridge.createSignal(log), dispatch = function() end },
 		ClientSyncEvents = probed.SyncEvents,
 		Knit = probed.Knit,

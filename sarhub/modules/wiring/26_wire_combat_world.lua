@@ -402,21 +402,27 @@ end
 local function createSwordRemoteAdapter(bedwars, remotes)
 	return {
 		FireServer = function(_, payload)
-			if not bedwars or not bedwars.Client or not remotes or not remotes.AttackEntity then
-				return nil
+			local remoteName = remotes and remotes.AttackEntity or "SwordHit"
+			if bedwars and bedwars.Client then
+				local ok, remoteObj = pcall(function()
+					return bedwars.Client:Get(remoteName)
+				end)
+				if ok and remoteObj then
+					if type(remoteObj.SendToServer) == "function" then
+						local sentOk, sentRes = pcall(remoteObj.SendToServer, remoteObj, payload)
+						if sentOk then return sentRes end
+					end
+					local instanceObj = remoteObj.instance
+					if instanceObj and type(instanceObj.FireServer) == "function" then
+						return instanceObj:FireServer(payload)
+					end
+				end
 			end
-			local ok, remoteObj = pcall(function()
-				return bedwars.Client:Get(remotes.AttackEntity)
-			end)
-			if not ok or not remoteObj then
-				return nil
-			end
-			if type(remoteObj.SendToServer) == "function" then
-				return remoteObj:SendToServer(payload)
-			end
-			local instanceObj = remoteObj.instance
-			if instanceObj and type(instanceObj.FireServer) == "function" then
-				return instanceObj:FireServer(payload)
+			if bedwars and type(bedwars.ResolveNetManaged) == "function" then
+				local direct = bedwars.ResolveNetManaged(remoteName)
+				if direct and type(direct.FireServer) == "function" then
+					return direct:FireServer(payload)
+				end
 			end
 			return nil
 		end,
@@ -760,12 +766,44 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 	local _, killauraFireProjectileFn = buildLocalProjectileCaster(runtimeCtx)
 
 	local swordMetaCache = {}
+	local NON_SWORD_KEYWORDS = {
+		"bow", "crossbow", "gun", "blaster", "cannon", "launcher",
+		"headhunter", "tactical", "slingshot", "fireball", "snowball", "pearl", "wool",
+	}
+	local function isMeleeSwordName(name)
+		if type(name) ~= "string" then return false end
+		local lower = name:lower()
+		for _, bad in ipairs(IGNORED_TOOL_PATTERNS) do
+			if lower:find(bad, 1, true) then
+				return false
+			end
+		end
+		for _, bad in ipairs(NON_SWORD_KEYWORDS) do
+			if lower:find(bad, 1, true) then
+				return false
+			end
+		end
+		return lower:find("sword", 1, true) ~= nil
+			or lower:find("blade", 1, true) ~= nil
+			or lower:find("scythe", 1, true) ~= nil
+			or lower:find("dagger", 1, true) ~= nil
+			or lower:find("katana", 1, true) ~= nil
+	end
+
 	local function getItemMeta(name)
 		if type(name) ~= "string" then
 			return nil
 		end
-		if bedwars and bedwars.ItemMeta then
+		if bedwars and bedwars.ItemMeta and bedwars.ItemMeta[name] ~= nil then
 			return bedwars.ItemMeta[name]
+		end
+		if swordMetaCache[name] == nil and isMeleeSwordName(name) then
+			swordMetaCache[name] = {
+				sword = {
+					attackRange = SWORD_REACH_FALLBACK,
+					attackSpeed = DEFAULT_ATTACK_COOLDOWN,
+				},
+			}
 		end
 		return swordMetaCache[name]
 	end
@@ -806,7 +844,6 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 			selfPosition = { value = Vector3.zero },
 		},
 		chargedAttack = { chargeRatio = 0 },
-		timeSinceSwingStart = 0,
 		weapon = nil,
 		entityInstance = nil,
 	}
@@ -832,10 +869,32 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 				end)
 			end
 			local realHandInv = char and char:FindFirstChild("HandInvItem")
-			if realHandInv and realHandInv.Value ~= nil then
-				handInvValue.Value = realHandInv.Value
+			local liveTool = (realHandInv and realHandInv.Value) or (char and char:FindFirstChildOfClass("Tool")) or nil
+			if liveTool ~= nil then
+				handInvValue.Value = liveTool
+				if store and (not store.hand or store.hand.tool ~= liveTool) then
+					local itemName = liveTool.Name
+					local itemMeta = getItemMeta(itemName)
+					local toolType = "other"
+					if type(itemMeta) == "table" and itemMeta.sword then
+						toolType = "sword"
+					elseif type(itemMeta) == "table" and itemMeta.projectileSource then
+						toolType = "bow"
+					elseif isMeleeSwordName(itemName) then
+						toolType = "sword"
+					end
+					store.hand = {
+						tool = liveTool,
+						toolType = toolType,
+						itemType = itemName,
+						amount = 1,
+						meta = itemMeta,
+					}
+				end
 			elseif store and store.hand and store.hand.tool then
 				handInvValue.Value = store.hand.tool
+			else
+				handInvValue.Value = nil
 			end
 		end,
 		aliveGuard = function()
@@ -940,22 +999,57 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 
 	if entitylib and not entitylib._sarhubNpcHooked and type(entitylib.addEntity) == "function" then
 		entitylib._sarhubNpcHooked = true
+		local collectionSvc = runtimeCtx.collectionService
+		local npcTeamFunc = function(self)
+			if type(entitylib.isFriendlyNpc) == "function" then
+				return not entitylib.isFriendlyNpc(self.Character, lplr)
+			end
+			return true
+		end
 		local function tryAddNpc(inst)
 			if typeof(inst) ~= "Instance" or not inst:IsA("Model") then return end
 			if playersService and playersService:GetPlayerFromCharacter(inst) then return end
+			local isDummy = inst:HasTag("trainingRoomDummy")
+				or inst:GetAttribute("TrainingRoomDummy") ~= nil
+				or inst.Name:lower():find("dummy", 1, true) ~= nil
+			if inst:HasTag("inventory-entity") and not (inst:HasTag("Monster") or isDummy) then
+				return
+			end
 			if inst:FindFirstChildOfClass("Humanoid") and (inst.PrimaryPart or inst:FindFirstChild("HumanoidRootPart")) then
-				pcall(entitylib.addEntity, inst, nil)
+				pcall(entitylib.addEntity, inst, nil, npcTeamFunc)
 			end
 		end
-		for _, child in ipairs(workspace:GetChildren()) do
-			tryAddNpc(child)
+		if collectionSvc and type(collectionSvc.GetTagged) == "function" then
+			for _, tag in ipairs({ "trainingRoomDummy", "Monster", "entity", "Mob", "NPC" }) do
+				for _, tagged in ipairs(collectionSvc:GetTagged(tag)) do
+					tryAddNpc(tagged)
+				end
+				table.insert(connections, collectionSvc:GetInstanceAddedSignal(tag):Connect(function(inst)
+					task.defer(tryAddNpc, inst)
+				end))
+				table.insert(connections, collectionSvc:GetInstanceRemovedSignal(tag):Connect(function(inst)
+					if type(entitylib.removeEntity) == "function" and not (playersService and playersService:GetPlayerFromCharacter(inst)) then
+						pcall(entitylib.removeEntity, inst)
+					end
+				end))
+			end
 		end
-		table.insert(connections, workspace.ChildAdded:Connect(function(child)
-			task.defer(tryAddNpc, child)
+		for _, desc in ipairs(workspace:GetDescendants()) do
+			if desc:IsA("Model") then
+				tryAddNpc(desc)
+			end
+		end
+		table.insert(connections, workspace.DescendantAdded:Connect(function(desc)
+			if desc:IsA("Model") then
+				task.defer(tryAddNpc, desc)
+			elseif desc:IsA("Humanoid") and desc.Parent and desc.Parent:IsA("Model") then
+				task.defer(tryAddNpc, desc.Parent)
+			end
 		end))
-		table.insert(connections, workspace.ChildRemoved:Connect(function(child)
-			if type(entitylib.removeEntity) == "function" then
-				pcall(entitylib.removeEntity, child)
+		table.insert(connections, workspace.DescendantRemoving:Connect(function(desc)
+			if desc:IsA("Model") and type(entitylib.removeEntity) == "function"
+				and not (playersService and playersService:GetPlayerFromCharacter(desc)) then
+				pcall(entitylib.removeEntity, desc)
 			end
 		end))
 	end

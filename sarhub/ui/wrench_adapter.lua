@@ -562,14 +562,22 @@ function M.Build(opts)
 		if type(vape.CreateOverlay) == "function" then
 			vOverlay = vape:CreateOverlay({
 				Name = overlayWrapper.name,
+				CategorySize = opts.categorySize,
 				Tooltip = opts.about or opts.Tooltip,
 				Function = function(on)
 					switchState.enabled = on == true
 					if type(cb) == "function" then cb(on) end
 				end,
 			})
-			if vOverlay then
-				vOverlay.Pinned = true
+			if vOverlay and not vOverlay.Pinned then
+				if type(vOverlay.Pin) == "function" then
+					pcall(vOverlay.Pin, vOverlay)
+					if type(vOverlay.Update) == "function" then
+						pcall(vOverlay.Update, vOverlay)
+					end
+				else
+					vOverlay.Pinned = true
+				end
 			end
 			overlayWrapper._raw = vOverlay
 			overlayWrapper.frame = vOverlay and (vOverlay.Children or vOverlay.Object) or nil
