@@ -90,7 +90,8 @@ local function StepScaffold1653(ctx)
 	end
 
 	if ctx.towerToggle.enabled and jumping and not ctx.userInputService:GetFocusedTextBox() then
-		root.Velocity = Vector3.new(root.Velocity.X, 38, root.Velocity.Z)
+		local vel = root.AssemblyLinearVelocity or root.Velocity
+		root.AssemblyLinearVelocity = Vector3.new(vel.X, 38, vel.Z)
 	end
 
 	local expandSteps = math.max(0, math.floor(ctx.expandSlider.value or 0))

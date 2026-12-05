@@ -141,20 +141,34 @@ function WorldExtra.Init(ctx)
 								if type(bedwars.BreakBlock) == "function" then
 									pcall(bedwars.BreakBlock, targetPart)
 								else
-									local dmgRemote = getRemote("rbxts_include", "node_modules", "@easy-games", "block-engine", "node_modules", "@rbxts", "net", "out", "_NetManaged", "DamageBlock")
-									if dmgRemote and dmgRemote:IsA("RemoteFunction") then
-										local gridPos = Vector3.new(
-											math.floor(targetPart.Position.X / 3 + 0.5),
-											math.floor(targetPart.Position.Y / 3 + 0.5),
-											math.floor(targetPart.Position.Z / 3 + 0.5)
-										)
-										pcall(function()
-											dmgRemote:InvokeServer({
-												blockRef = { blockPosition = gridPos },
-												hitPosition = targetPart.Position,
-												hitNormal = Vector3.new(0, 1, 0),
-											})
-										end)
+									local gridPos = Vector3.new(
+										math.floor(targetPart.Position.X / 3 + 0.5),
+										math.floor(targetPart.Position.Y / 3 + 0.5),
+										math.floor(targetPart.Position.Z / 3 + 0.5)
+									)
+									local payload = {
+										blockRef = { blockPosition = gridPos },
+										hitPosition = targetPart.Position,
+										hitNormal = Vector3.new(0, 1, 0),
+									}
+									local dmgClient = bedwars.ClientDamageBlock or bedwars.Client
+									local sent = false
+									if dmgClient and type(dmgClient.Get) == "function" then
+										local okGet, remote = pcall(dmgClient.Get, dmgClient, "DamageBlock")
+										if okGet and remote then
+											if type(remote.CallServerAsync) == "function" then
+												sent = pcall(remote.CallServerAsync, remote, payload)
+											elseif type(remote.CallServer) == "function" then
+												sent = pcall(remote.CallServer, remote, payload)
+											end
+										end
+									end
+									if not sent then
+										local dmgRemote = getRemote("rbxts_include", "node_modules", "@easy-games", "block-engine", "node_modules", "@rbxts", "net", "out", "_NetManaged", "DamageBlock")
+											or getRemote("rbxts_include", "node_modules", "@rbxts", "net", "out", "_NetManaged", "DamageBlock")
+										if dmgRemote and dmgRemote:IsA("RemoteFunction") then
+											pcall(dmgRemote.InvokeServer, dmgRemote, payload)
+										end
 									end
 								end
 							end
@@ -265,13 +279,27 @@ function WorldExtra.Init(ctx)
 									local inv = chest:FindFirstChild("ChestFolderValue")
 									local folder = inv and inv.Value
 									if folder then
+										local client = bedwars and bedwars.Client
+										if client and type(client.Get) == "function" then
+											local okObs, obsRemote = pcall(client.Get, client, "SetObservedChest")
+											if okObs and obsRemote and type(obsRemote.SendToServer) == "function" then
+												pcall(obsRemote.SendToServer, obsRemote, folder)
+											end
+										end
 										for _, item in ipairs(folder:GetChildren()) do
 											lastSteal = now
-											local takeRemote = getRemote("rbxts_include", "node_modules", "@easy-games", "game-core", "out", "shared", "network", "InventoryTakeItem")
-											if takeRemote and takeRemote:IsA("RemoteFunction") then
-												pcall(function()
-													takeRemote:InvokeServer({ chest = chest, item = item })
-												end)
+											local taken = false
+											if client and type(client.Get) == "function" then
+												local okTake, takeNet = pcall(client.Get, client, "ChestGetItem")
+												if okTake and takeNet and type(takeNet.CallServerAsync) == "function" then
+													taken = pcall(takeNet.CallServerAsync, takeNet, folder, item)
+												end
+											end
+											if not taken then
+												local takeRemote = getRemote("rbxts_include", "node_modules", "@easy-games", "game-core", "out", "shared", "network", "InventoryTakeItem")
+												if takeRemote and takeRemote:IsA("RemoteFunction") then
+													pcall(takeRemote.InvokeServer, takeRemote, { chest = chest, item = item })
+												end
 											end
 											return
 										end
@@ -610,6 +638,30 @@ function WorldExtra.Init(ctx)
 							lastBuy = now
 							if type(bedwars.AutoBuy) == "function" then
 								pcall(bedwars.AutoBuy, { armor = armorToggle.enabled, sword = swordToggle.enabled })
+							else
+								local client = bedwars and bedwars.Client
+								local buyRemote
+								if client and type(client.Get) == "function" then
+									local okGet, r = pcall(client.Get, client, "BedwarsPurchaseItem")
+									if okGet then buyRemote = r end
+								end
+								if not buyRemote then
+									buyRemote = getRemote("rbxts_include", "node_modules", "@rbxts", "net", "out", "_NetManaged", "BedwarsPurchaseItem")
+								end
+								if buyRemote then
+									local function tryBuy(itemType)
+										local payload = { shopItem = { itemType = itemType } }
+										if type(buyRemote.CallServerAsync) == "function" then
+											pcall(buyRemote.CallServerAsync, buyRemote, payload)
+										elseif type(buyRemote.CallServer) == "function" then
+											pcall(buyRemote.CallServer, buyRemote, payload)
+										elseif buyRemote.IsA and buyRemote:IsA("RemoteFunction") then
+											pcall(buyRemote.InvokeServer, buyRemote, payload)
+										end
+									end
+									if armorToggle.enabled then tryBuy("leather_chestplate") end
+									if swordToggle.enabled then tryBuy("stone_sword") end
+								end
 							end
 						end)
 					end)

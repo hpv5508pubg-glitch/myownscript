@@ -1,6 +1,6 @@
 -- Adapter layer wiring runtimeCtx (shared.bedwars) + slinky UI categories into:
 -- 14_motion_predictor, 16_projectile_tracer, 17_target_scanner,
--- 18_killaura, 19_scaffold, 21_projectile_aura, 22_self_knockback.
+-- 18_killaura, 19_scaffold, 22_self_knockback.
 
 local CombatWorldWiring = {}
 
@@ -10,7 +10,6 @@ local TARGET_MODULE_SPECS = {
 	targetScanner = { "targetScanner", "TargetScanner", "17_target_scanner" },
 	killaura = { "killaura", "Killaura", "18_killaura" },
 	scaffold = { "scaffold", "Scaffold", "19_scaffold" },
-	projectileAura = { "projectileAura", "ProjectileAura", "21_projectile_aura" },
 	selfKnockback = { "selfKnockback", "SelfKnockback", "22_self_knockback" },
 }
 
@@ -915,16 +914,15 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 			return false
 		end,
 		swordRemote = swordRemote,
-		noteSwing = function(targetChar)
+		noteSwing = function(targetChar, targetEnt)
 			if bedwars and bedwars.SwordController then
 				bedwars.SwordController.lastSwing = os.clock()
 			end
 			if targetinfo and targetinfo.Targets then
 				local expiry = os.clock() + 5
-				if sharedCombatState.KillauraTarget then
-					targetinfo.Targets[sharedCombatState.KillauraTarget] = expiry
-				elseif targetChar then
-					targetinfo.Targets[targetChar] = expiry
+				local key = targetEnt or sharedCombatState.KillauraTarget or targetChar
+				if key then
+					targetinfo.Targets[key] = expiry
 				end
 			end
 		end,
@@ -1087,9 +1085,16 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 	faceTargetToggle = killauraModule:toggle("Face target", { default = false })
 	lockTargetPosToggle = killauraModule:toggle("Lock target", { default = false })
 	noSwingAnimToggle = killauraModule:toggle("No swing", { default = false })
+	local swingAnimIntervalSlider = killauraModule:slider("Swing interval", {
+		min = 0.28,
+		max = 0.60,
+		default = 0.32,
+		decimal = 2,
+		suffix = "s",
+	})
 	hideViewmodelSwingToggle = killauraModule:toggle("Hide viewmodel swing", { default = false })
-	useSelectedHand = killauraModule:toggle("Selected hand only", { default = false })
-	requireEquipped = killauraModule:toggle("Require sword", { default = false })
+	useSelectedHand = killauraModule:toggle("Selected hand only", { default = true })
+	requireEquipped = killauraModule:toggle("Require sword", { default = true })
 	noRide = killauraModule:toggle("Ignore mounted", { default = true })
 	suppressToggle = killauraModule:toggle("Pause on lock", { default = false })
 	pauseOnCondition = killauraModule:toggle("Pause while consuming", { default = true })
@@ -1215,7 +1220,7 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 		combatLocks = runtimeCtx.genv or {},
 		handLockRef = handLockRef,
 		isEquipBlocked = function()
-			return (runtimeCtx.genv and runtimeCtx.genv.ProjectileAuraFiringLock == true)
+			return false
 				or (store and type(store.handHeld) == "function" and store.handHeld(nil))
 		end,
 		handCache = { HandInv = handInvValue },
@@ -1275,6 +1280,9 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 		outOfRangeColor = outOfRangeColor,
 		targetRegistry = targetinfo or { Targets = {} },
 		noSwingAnimToggle = noSwingAnimToggle,
+		swingAnimIntervalSlider = swingAnimIntervalSlider,
+		useSelectedHand = useSelectedHand,
+		requireEquipped = requireEquipped,
 		nextSwingClockRef = nextSwingClockRef,
 		hideViewmodelSwingToggle = hideViewmodelSwingToggle,
 		overrideShowRef = overrideShowRef,
@@ -1283,12 +1291,39 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 		getSwordController = function()
 			return bedwars and bedwars.SwordController
 		end,
-		triggerSwingAnim = function()
-			local swordCtrl = bedwars and bedwars.SwordController
-			if swordCtrl and type(swordCtrl.playSwordSwingAnimation) == "function" then
-				pcall(swordCtrl.playSwordSwingAnimation, swordCtrl)
+		triggerSwingAnim = (function()
+			local cachedHum, cachedTrack, swingAnimObj
+			return function()
+				local lplr = runtimeCtx.lplr or (runtimeCtx.Players and runtimeCtx.Players.LocalPlayer)
+				local ch = lplr and lplr.Character
+				local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+				if hum then
+					if cachedHum ~= hum or not cachedTrack then
+						cachedHum = hum
+						cachedTrack = nil
+						if not swingAnimObj then
+							swingAnimObj = Instance.new("Animation")
+							swingAnimObj.AnimationId = "rbxassetid://4947108314"
+						end
+						local animator = hum:FindFirstChildOfClass("Animator") or hum
+						local ok, tr = pcall(function() return animator:LoadAnimation(swingAnimObj) end)
+						if ok and tr then
+							cachedTrack = tr
+						end
+					end
+					if cachedTrack then
+						if not cachedTrack.IsPlaying then
+							pcall(function() cachedTrack:Play(0.08, 1, 1.15) end)
+						end
+						return
+					end
+				end
+				local swordCtrl = bedwars and bedwars.SwordController
+				if swordCtrl and type(swordCtrl.playSwordSwingAnimation) == "function" then
+					pcall(swordCtrl.playSwordSwingAnimation, swordCtrl)
+				end
 			end
-		end,
+		end)(),
 		hitCtx = hitCtx,
 		lockTargetPosToggle = lockTargetPosToggle,
 		setTargetPosition = function(pos)
@@ -1719,13 +1754,22 @@ local function wireScaffold(runtimeCtx, modules)
 	end
 
 	local function isPlaceable(worldPos)
+		local cell = toBlockCell(worldPos)
+		local blockEngine = bedwars and (bedwars.BlockEngine or bedwars.BlockController)
+		if blockEngine and type(blockEngine.isAllowedPlacement) == "function" then
+			local itemType = getSelectedBlockType()
+			local ok, allowed = pcall(blockEngine.isAllowedPlacement, blockEngine, lplr, itemType or "wool_white", cell, 0)
+			if ok then
+				return allowed == true
+			end
+		end
 		if bedwars and type(bedwars.isAllowed) == "function" then
 			local ok, allowed = pcall(bedwars.isAllowed, worldPos)
 			if ok then
 				return allowed == true
 			end
 		end
-		local occupied = isCellOccupied(toBlockCell(worldPos))
+		local occupied = isCellOccupied(cell)
 		return not occupied
 	end
 
@@ -1765,22 +1809,22 @@ local function wireScaffold(runtimeCtx, modules)
 			end
 			if bedwars and type(bedwars.placeBlock) == "function" then
 				local ok, res = pcall(bedwars.placeBlock, worldPos, itemType, animate == true)
-				if ok and res ~= false then
+				if ok and res == true then
 					return true
 				end
 			end
+			local cell = toBlockCell(worldPos)
+			if bedwars and type(bedwars.BlockController) == "table" and type(bedwars.BlockController.getBlockPosition) == "function" then
+				local okPos, bcCell = pcall(bedwars.BlockController.getBlockPosition, bedwars.BlockController, worldPos)
+				if okPos and bcCell then
+					cell = bcCell
+				end
+			end
+			local payload = { blockType = itemType, position = cell }
 			local client = bedwars and bedwars.Client
 			if client and type(client.Get) == "function" then
 				local okGet, remote = pcall(client.Get, client, "PlaceBlock")
 				if okGet and remote then
-					local cell = toBlockCell(worldPos)
-					if bedwars and type(bedwars.BlockController) == "table" and type(bedwars.BlockController.getBlockPosition) == "function" then
-						local okPos, bcCell = pcall(bedwars.BlockController.getBlockPosition, bedwars.BlockController, worldPos)
-						if okPos and bcCell then
-							cell = bcCell
-						end
-					end
-					local payload = { blockType = itemType, position = cell }
 					if type(remote.CallServerAsync) == "function" then
 						local okCall = pcall(remote.CallServerAsync, remote, payload)
 						if okCall then return true end
@@ -1789,6 +1833,33 @@ local function wireScaffold(runtimeCtx, modules)
 						local okCall = pcall(remote.CallServer, remote, payload)
 						if okCall then return true end
 					end
+				end
+			end
+			local rs = game:GetService("ReplicatedStorage")
+			local netManaged = rs:FindFirstChild("rbxts_include")
+			netManaged = netManaged and netManaged:FindFirstChild("node_modules")
+			local directNet = netManaged and netManaged:FindFirstChild("@rbxts")
+			directNet = directNet and directNet:FindFirstChild("net")
+			directNet = directNet and directNet:FindFirstChild("out")
+			directNet = directNet and directNet:FindFirstChild("_NetManaged")
+			local placeRemote = directNet and directNet:FindFirstChild("PlaceBlock")
+			if not placeRemote and netManaged then
+				local beNet = netManaged:FindFirstChild("@easy-games")
+				beNet = beNet and beNet:FindFirstChild("block-engine")
+				beNet = beNet and beNet:FindFirstChild("node_modules")
+				beNet = beNet and beNet:FindFirstChild("@rbxts")
+				beNet = beNet and beNet:FindFirstChild("net")
+				beNet = beNet and beNet:FindFirstChild("out")
+				beNet = beNet and beNet:FindFirstChild("_NetManaged")
+				placeRemote = beNet and beNet:FindFirstChild("PlaceBlock")
+			end
+			if placeRemote then
+				if placeRemote:IsA("RemoteFunction") then
+					local okCall = pcall(placeRemote.InvokeServer, placeRemote, payload)
+					if okCall then return true end
+				elseif placeRemote:IsA("RemoteEvent") then
+					local okCall = pcall(placeRemote.FireServer, placeRemote, payload)
+					if okCall then return true end
 				end
 			end
 			return false
@@ -1844,352 +1915,6 @@ local function wireScaffold(runtimeCtx, modules)
 	scaffoldCtx.diagonalToggle = diagonalToggle
 
 	return scaffoldModule
-end
-
-local function wireProjectileAura(runtimeCtx, modules, motionTracker, targetScannerCtx, getCombatHelpers)
-	local slinky = runtimeCtx.slinky
-	local combatCat = slinky.categories.Combat
-	local entitylib = runtimeCtx.entitylib
-	local bedwars = runtimeCtx.bedwars
-	local store = runtimeCtx.store
-	local predictionLib = runtimeCtx.prediction or runtimeCtx.Prediction
-	local RunLoops = runtimeCtx.RunLoops
-	local targetinfo = runtimeCtx.targetinfo
-	local lplr = runtimeCtx.lplr
-	local playersService = runtimeCtx.playersService
-	local switchItem = runtimeCtx.switchItem
-	local projAuraMod = modules.projectileAura
-	local scannerMod = modules.targetScanner
-
-	local fireProjectileFn = buildLocalProjectileCaster(runtimeCtx)
-	local projAuraModule
-	local listSetting
-	local rangeSlider
-	local partSetting
-	local targetsFilter
-	local allowNonArrow
-	local subKitToggle
-	local whimToggle
-	local nazarToggle
-	local umekoToggle
-	local sophiaToggle
-	local lassoToggle
-	local autoShootToggle
-	local shootIntervalSlider
-
-	local projAimState = {
-		expires = 0,
-		interval = 0.08,
-		unit = nil,
-		rate = 0,
-		Targets = targetinfo and targetinfo.Targets or {},
-		reset = function() end,
-		projectile = function(projSource)
-			if type(projSource) ~= "table" then
-				return nil
-			end
-			if type(projSource.projectile) == "string" then
-				return projSource.projectile
-			end
-			if type(projSource.projectileType) == "function" then
-				local ok, resolved = pcall(projSource.projectileType, nil)
-				if ok and type(resolved) == "string" then
-					return resolved
-				end
-			end
-			return nil
-		end,
-	}
-	projAimState.reset = function()
-		projAimState.unit = nil
-	end
-
-	local function expandKitProjectiles(activeList, useWhim, useNazar, useUmeko, useSophia, useLasso)
-		local out = {}
-		for _, entry in ipairs(activeList or {}) do
-			table.insert(out, entry)
-		end
-		if subKitToggle and subKitToggle.enabled then
-			if useWhim then table.insert(out, "whim_spell") end
-			if useNazar then table.insert(out, "life_arrow") end
-			if useUmeko then table.insert(out, "umeko_chakram") end
-			if useSophia then table.insert(out, "sophia_knife") end
-			if useLasso then table.insert(out, "lasso") end
-		end
-		return out
-	end
-
-	local function resolveMulti(itemType, meta, resolvedList)
-		local extras = KIT_MULTI_PROJECTILES[itemType]
-		if extras then
-			for _, extraName in ipairs(extras) do
-				if table.find(resolvedList, extraName) then
-					return meta and meta.multiProjectileSource or meta, extraName
-				end
-			end
-		end
-		return nil, nil
-	end
-
-	local function buildCollectCtx()
-		return {
-			listSetting = listSetting,
-			subKitToggle = subKitToggle,
-			whimToggle = whimToggle,
-			nazarToggle = nazarToggle,
-			umekoToggle = umekoToggle,
-			sophiaToggle = sophiaToggle,
-			lassoToggle = lassoToggle,
-			store = store,
-			bedwars = bedwars,
-			expandKitProjectiles = expandKitProjectiles,
-			isSourceEnabled = function(_src)
-				return true
-			end,
-			resolveCombo = function(src)
-				return src
-			end,
-			resolveMulti = resolveMulti,
-		}
-	end
-
-	local function getAimPoint(target, partName, _projName, _tool)
-		local char = target and target.Character
-		if partName == "Head" and target.Head then
-			return target.Head.CFrame
-		end
-		if char and type(partName) == "string" then
-			local named = char:FindFirstChild(partName)
-			if named and named:IsA("BasePart") then
-				return named.CFrame
-			end
-		end
-		return target.RootPart.CFrame
-	end
-
-	local function getTargetGravity(target)
-		local root = getEntityRoot(target)
-		local gravity = (workspace and workspace.Gravity) or 196.2
-		if root and isEntityAirborne(target, root) then
-			return gravity
-		end
-		return 0
-	end
-
-	local function solveBallistics(origin, projSpeed, projGravity, target, offset, targetVel, targetGrav, pingLead)
-		if predictionLib and type(predictionLib.SolveTrajectory) == "function" then
-			local hitPos = predictionLib.SolveTrajectory(
-				origin,
-				projSpeed,
-				projGravity,
-				target.RootPart.Position + offset,
-				targetVel,
-				targetGrav,
-				pingLead or 0
-			)
-			if isFiniteVector(hitPos) then
-				return hitPos
-			end
-		end
-		return target.RootPart.Position + offset
-	end
-
-	local function buildAimCtx()
-		local camera = runtimeCtx.gameCamera or workspace.CurrentCamera
-		local projController = bedwars and bedwars.ProjectileController
-		return {
-			fallbackCamera = camera,
-			entityLib = entitylib,
-			aimState = projAimState,
-			handState = setmetatable({
-				CFrame = camera and camera.CFrame or CFrame.new(),
-			}, {
-				__index = function(_, key)
-					if key == "tool" then
-						return store and store.hand and store.hand.tool or nil
-					elseif key == "hand" then
-						return store and store.hand
-					elseif key == "BeamPart" then
-						return projController and projController.beamPart or nil
-					end
-					return nil
-				end,
-			}),
-			bedwars = bedwars,
-			allowNonArrow = allowNonArrow,
-			partSetting = partSetting,
-			isBlockedProjectile = function(projName)
-				if not listSetting or type(listSetting.active) ~= "table" or #listSetting.active == 0 then
-					return false
-				end
-				return not table.find(listSetting.active, projName)
-			end,
-			findTarget = function(origin)
-				local maxRange = rangeSlider and rangeSlider.value or 80
-				local results = scannerMod.ScanTargets(maxRange, 1, nil, false, origin, false, targetScannerCtx)
-				return results and results[1] or nil
-			end,
-			isExemptTarget = function(target)
-				if not target or not target.RootPart or target.Player == lplr then
-					return true
-				end
-				if targetsFilter and targetsFilter.walls and targetsFilter.walls.enabled and entitylib and entitylib.character and entitylib.character.RootPart then
-					local origin = entitylib.character.RootPart.Position
-					local params = RaycastParams.new()
-					params.FilterType = Enum.RaycastFilterType.Exclude
-					params.FilterDescendantsInstances = { entitylib.character.Character, target.Character }
-					if workspace:Raycast(origin, target.RootPart.Position - origin, params) ~= nil then
-						return true
-					end
-				end
-				return false
-			end,
-			getAimPoint = getAimPoint,
-			solveBallistics = solveBallistics,
-			targetGravity = getTargetGravity,
-		}
-	end
-
-	local nextShootClock = 0
-	local function stepProjectileAura(dt)
-		if not projAuraModule or not projAuraModule.enabled then
-			return
-		end
-		local now = os.clock()
-		motionTracker.stepAll(now)
-
-		local aimCtx = buildAimCtx()
-		if aimCtx.handState and aimCtx.handState.BeamPart then
-			projAuraMod.StepProjectileAim(dt or 0.016, aimCtx)
-		end
-
-		if not autoShootToggle or not autoShootToggle.enabled or now < nextShootClock then
-			return
-		end
-		if store and type(store.handHeld) == "function" and store.handHeld(nil) then
-			return
-		end
-		local charRoot = entitylib and entitylib.isAlive and entitylib.character and entitylib.character.RootPart
-		if not charRoot then
-			return
-		end
-
-		local collectOpts = {
-			Name = "ProjectileAura",
-			list = listSetting and listSetting.active or {},
-			useWhim = whimToggle and whimToggle.enabled,
-			useNazar = nazarToggle and nazarToggle.enabled,
-			useUmeko = umekoToggle and umekoToggle.enabled,
-			useSophia = sophiaToggle and sophiaToggle.enabled,
-			useLasso = lassoToggle and lassoToggle.enabled,
-		}
-		local candidates = projAuraMod.CollectProjectileItems(collectOpts, buildCollectCtx())
-		if type(candidates) ~= "table" or #candidates == 0 then
-			return
-		end
-
-		local chosen = candidates[1]
-		local itemData, ammoType, projectileType, projMeta = chosen[1], chosen[2], chosen[3], chosen[4]
-		if not itemData or not itemData.tool then
-			return
-		end
-		local origin = charRoot.Position
-		local target = aimCtx.findTarget(origin)
-		if not target or aimCtx.isExemptTarget(target) then
-			return
-		end
-
-		local projInfo = bedwars and bedwars.ProjectileMeta and bedwars.ProjectileMeta[projectileType]
-		local launchSpeed = tonumber(projInfo and projInfo.launchVelocity) or tonumber(projMeta and projMeta.projectileVelocity) or 100
-		local grav = tonumber(projInfo and projInfo.gravitationalAcceleration) or 196.2
-		local aimFrame = getAimPoint(target, partSetting and partSetting.value or "RootPart", projectileType, itemData.tool)
-		local offset = aimFrame.Position - target.RootPart.Position
-		local targetPos = solveBallistics(origin, launchSpeed, grav, target, offset, target.RootPart.AssemblyLinearVelocity, getTargetGravity(target), 0.04)
-		local dir = targetPos - origin
-		if dir.Magnitude < 1e-3 then
-			return
-		end
-
-		local genv = runtimeCtx.genv
-		if type(genv) == "table" then
-			genv.ProjectileAuraFiringLock = true
-		end
-		local prevHandTool = store and store.hand and store.hand.tool
-		if type(switchItem) == "function" then
-			pcall(switchItem, itemData.tool, 0)
-		end
-		local fired = fireProjectileFn(itemData.tool, ammoType or projectileType, projectileType, origin, targetPos, dir.Unit * launchSpeed, 1)
-		if fired and targetinfo and targetinfo.Targets then
-			targetinfo.Targets[target] = tick() + 1
-		end
-		if type(switchItem) == "function" and prevHandTool and prevHandTool ~= itemData.tool then
-			pcall(switchItem, prevHandTool, 0)
-		end
-		if type(genv) == "table" then
-			genv.ProjectileAuraFiringLock = false
-		end
-		if fired then
-			nextShootClock = now + (shootIntervalSlider and shootIntervalSlider.value or 0.25)
-		end
-	end
-
-	projAuraModule = combatCat:module("ProjectileAura", {
-		toggled = function(enabled)
-			if enabled then
-				RunLoops:BindToHeartbeat("PistonwareProjectileAura", stepProjectileAura)
-			else
-				RunLoops:UnbindFromHeartbeat("PistonwareProjectileAura")
-				projAimState.reset()
-				if type(runtimeCtx.genv) == "table" then
-					runtimeCtx.genv.ProjectileAuraFiringLock = false
-				end
-			end
-		end,
-		about = "Predicts and fires bows and throwables at targets in range.",
-	})
-
-	rangeSlider = projAuraModule:slider("Range", {
-		min = 10,
-		max = 150,
-		default = 90,
-		suffix = "studs",
-	})
-	partSetting = projAuraModule:dropdown("Part", {
-		choices = { "RootPart", "Head" },
-		default = "RootPart",
-	})
-	shootIntervalSlider = projAuraModule:slider("Shot delay", {
-		min = 0.05,
-		max = 1.5,
-		default = 0.25,
-		decimal = 20,
-		suffix = "s",
-	})
-	autoShootToggle = projAuraModule:toggle("Auto shoot", { default = true })
-	allowNonArrow = projAuraModule:toggle("Non-arrow projectiles", { default = true })
-	listSetting = projAuraModule:list("Projectiles", {
-		default = { "arrow", "fireball", "snowball", "lasso" },
-	})
-	targetsFilter = projAuraModule:targets({
-		players = true,
-		walls = true,
-		npcs = false,
-	})
-
-	projAuraModule:divider("Kits")
-	subKitToggle = projAuraModule:toggle("Sub-kit projectiles", { default = true })
-	whimToggle = projAuraModule:toggle("Whim", { default = true })
-	nazarToggle = projAuraModule:toggle("Nazar", { default = true })
-	umekoToggle = projAuraModule:toggle("Umeko", { default = true })
-	sophiaToggle = projAuraModule:toggle("Sophia", { default = true })
-	lassoToggle = projAuraModule:toggle("Lasso", { default = true })
-
-	local combatHelpers = getCombatHelpers()
-	if combatHelpers and combatHelpers.hitCtx then
-		combatHelpers.hitCtx.projAuraModule = projAuraModule
-	end
-
-	return projAuraModule
 end
 
 local function wireSelfKnockback(runtimeCtx, modules)
@@ -2325,7 +2050,6 @@ function CombatWorldWiring.Init(runtimeCtx, modulesOverride)
 	local getCombatHelpers = wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx, sharedCombatState)
 	local tracerController = wireProjectileTracers(runtimeCtx, modules)
 	local scaffoldModule = wireScaffold(runtimeCtx, modules)
-	local projectileAuraModule = wireProjectileAura(runtimeCtx, modules, motionTracker, targetScannerCtx, getCombatHelpers)
 	local selfKnockbackModule = wireSelfKnockback(runtimeCtx, modules)
 
 	if runtimeCtx.entitylib and runtimeCtx.entitylib.Events and runtimeCtx.entitylib.Events.EntityRemoved then
@@ -2341,7 +2065,6 @@ function CombatWorldWiring.Init(runtimeCtx, modulesOverride)
 		killaura = combatHelpers.killauraModule,
 		projectileTracers = tracerController.module,
 		scaffold = scaffoldModule,
-		projectileAura = projectileAuraModule,
 		selfKnockback = selfKnockbackModule,
 		motionTracker = motionTracker,
 	}
