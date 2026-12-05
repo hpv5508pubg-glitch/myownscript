@@ -165,20 +165,36 @@ runWiring("modules/wiring/33_wire_kits_movement_ported.lua", function(m)
 end)
 runWiring("modules/vw/extra_utils.lua", function(m) return m.Wire(runtimeCtx) end)
 
+local EXTRA_PACKS = {
+	"modules/pw_extra/combat_extra.lua",
+	"modules/pw_extra/move_extra.lua",
+	"modules/pw_extra/world_extra.lua",
+	"modules/pw_extra/visuals_extra.lua",
+}
+for _, packPath in ipairs(EXTRA_PACKS) do
+	runWiring(packPath, function(m)
+		if type(m.Wire) == "function" then return m.Wire(runtimeCtx) end
+		if type(m.Init) == "function" then return m.Init(runtimeCtx) end
+	end)
+end
+
 slinky.loaded = true
 
-slinky:addQuickAction("Toggle Killaura", "Quick switch combat aura", function()
-	local m = slinky.modules.Killaura
-	if m then m:flip() end
-end)
-slinky:addQuickAction("Toggle Scaffold", "Quick switch block bridge", function()
-	local m = slinky.modules.Scaffold
-	if m then m:flip() end
-end)
-slinky:addQuickAction("Toggle FPSBoost", "Simplify blocks & effects", function()
-	local m = slinky.modules.FPSBooster
-	if m then m:flip() end
-end)
+local function addToggleQuick(label, desc, modName)
+	slinky:addQuickAction(label, desc, function()
+		local m = slinky.modules and slinky.modules[modName]
+		if m and type(m.flip) == "function" then m:flip() end
+	end)
+end
+
+addToggleQuick("Toggle Killaura", "Quick switch combat aura", "Killaura")
+addToggleQuick("Toggle AimAssist", "Quick switch aim assist", "AimAssist")
+addToggleQuick("Toggle AutoClicker", "Quick switch auto clicker", "AutoClicker")
+addToggleQuick("Toggle Scaffold", "Quick switch block bridge", "Scaffold")
+addToggleQuick("Toggle Speed", "Quick switch movement speed", "Speed")
+addToggleQuick("Toggle Fly", "Quick switch flight", "Fly")
+addToggleQuick("Toggle PlayerBoxes", "Quick switch player ESP", "PlayerBoxes")
+addToggleQuick("Toggle FPSBoost", "Simplify blocks & effects", "FPSBooster")
 slinky:addQuickAction("Copy Error Log", "Copy hub logs to clipboard", function()
 	local copied, msg = log.copyToClipboard()
 	slinky:notify("SarHub", msg, copied and 3 or 4)
