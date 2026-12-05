@@ -20,7 +20,9 @@ local function CollectProjectileItems5927(opts, ctx)
 	end
 
 	local resolvedList = ctx.expandKitProjectiles(activeList, useWhim, useNazar, useUmeko, useSophia, useLasso)
-	local items = ctx.store.inventory.inventory.items
+	local invRoot = ctx.store and ctx.store.inventory and ctx.store.inventory.inventory
+	local items = invRoot and invRoot.items
+	if type(items) ~= "table" then return out end
 	for _, item in pairs(items) do
 		if item then
 			local meta = ctx.bedwars.ItemMeta[item.itemType]

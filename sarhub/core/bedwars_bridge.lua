@@ -211,11 +211,21 @@ function bridge.buildRuntimeContext(opts)
 
 	local function syncFromClientStore(st)
 		if type(st) ~= "table" then return end
-		if st.Inventory then
-			store.inventory = st.Inventory
+		if type(st.Inventory) == "table" then
 			local observed = st.Inventory.observedInventory
-			if type(observed) == "table" and observed.inventory then
+			if type(observed) == "table" and type(observed.inventory) == "table" then
+				if type(observed.inventory.items) ~= "table" then observed.inventory.items = {} end
+				if type(observed.inventory.armor) ~= "table" then observed.inventory.armor = {} end
+				store.inventory = observed
 				store.hand = observed.inventory.hand
+			elseif type(st.Inventory.inventory) == "table" then
+				if type(st.Inventory.inventory.items) ~= "table" then st.Inventory.inventory.items = {} end
+				if type(st.Inventory.inventory.armor) ~= "table" then st.Inventory.inventory.armor = {} end
+				store.inventory = st.Inventory
+				store.hand = st.Inventory.inventory.hand
+			else
+				store.inventory = { inventory = { items = {}, armor = {} } }
+				store.hand = nil
 			end
 		end
 		if st.Game and st.Game.matchState ~= nil then
