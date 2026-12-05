@@ -93,17 +93,17 @@ local function StepScaffold1653(ctx)
 		root.Velocity = Vector3.new(root.Velocity.X, 38, root.Velocity.Z)
 	end
 
-	local expandSteps = ctx.expandSlider.value
-	for i = expandSteps, 1, -1 do
+	local expandSteps = math.max(0, math.floor(ctx.expandSlider.value or 0))
+	for i = expandSteps, 0, -1 do
 		local downDist = ctx.entityLib.character.HipHeight + ((ctx.downwardsToggle.enabled and ctx.userInputService:IsKeyDown(Enum.KeyCode.LeftShift)) and 4.5 or 1.5)
 		local targetCell = ctx.toBlockPos(root.Position - Vector3.new(0, downDist, 0) + ctx.entityLib.character.Humanoid.MoveDirection * (i * 3))
 
-		if ctx.diagonalToggle.enabled then
+		if ctx.diagonalToggle.enabled and ctx.prevCell ~= Vector3.zero then
 			local md = ctx.entityLib.character.Humanoid.MoveDirection
-			if math.abs(math.round(math.deg(math.atan2(-md.X, -md.Z)) / 45) * 45) % 90 == 45 then
+			if md.Magnitude > 0 and math.abs(math.round(math.deg(math.atan2(-md.X, -md.Z)) / 45) * 45) % 90 == 45 then
 				local diff = ctx.prevCell - targetCell
 				if (diff.X == 0 and diff.Z ~= 0) or (diff.X ~= 0 and diff.Z == 0) then
-					if ((ctx.prevCell - root.Position) * Vector3.new(1, 0, 1)).Magnitude < 2.5 then
+					if ((ctx.prevCell * 3 - root.Position) * Vector3.new(1, 0, 1)).Magnitude < 2.5 then
 						targetCell = ctx.prevCell
 					end
 				end

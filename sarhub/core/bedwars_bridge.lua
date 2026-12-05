@@ -193,6 +193,7 @@ function bridge.buildRuntimeContext(opts)
 	local store = {
 		matchState = 1,
 		hand = nil,
+		tools = {},
 		selectedHand = nil,
 		attackReach = 0,
 		attackReachUpdate = 0,
@@ -209,6 +210,66 @@ function bridge.buildRuntimeContext(opts)
 		end)(),
 	}
 
+	local function inferToolType(itemType, meta)
+		if type(meta) == "table" then
+			if meta.sword then return "sword" end
+			if meta.block then return "block" end
+			if meta.projectileSource then return "bow" end
+			if meta.breakBlock then return "pickaxe" end
+		end
+		if type(itemType) == "string" then
+			if itemType:find("sword") or itemType:find("blade") or itemType:find("scythe") or itemType:find("dagger") then
+				return "sword"
+			end
+			if itemType:find("wool") or itemType:find("stone") or itemType:find("wood") or itemType:find("ceramic") then
+				return "block"
+			end
+		end
+		return "other"
+	end
+
+	local function buildToolEntry(raw)
+		if raw == nil then return nil end
+		local toolInst = (type(raw) == "table" and raw.tool) or (typeof(raw) == "Instance" and raw) or nil
+		local itemType = (type(raw) == "table" and raw.itemType) or (toolInst and toolInst.Name) or nil
+		if type(itemType) ~= "string" or itemType == "" then return nil end
+		local meta = probed.ItemMeta and probed.ItemMeta[itemType] or nil
+		local toolType = (type(raw) == "table" and raw.toolType) or inferToolType(itemType, meta)
+		return {
+			tool = toolInst,
+			toolType = toolType,
+			itemType = itemType,
+			amount = (type(raw) == "table" and raw.amount) or 1,
+			meta = meta,
+		}
+	end
+
+	local function rebuildToolsFromInventory()
+		local tools = {}
+		local bestSwordDmg = -1
+		local items = store.inventory and store.inventory.inventory and store.inventory.inventory.items
+		if type(items) == "table" then
+			for _, item in pairs(items) do
+				local entry = buildToolEntry(item)
+				if entry then
+					if entry.toolType == "sword" then
+						local dmg = (entry.meta and entry.meta.sword and tonumber(entry.meta.sword.damage)) or 0
+						if not tools.sword or dmg > bestSwordDmg then
+							tools.sword = entry
+							bestSwordDmg = dmg
+						end
+					elseif not tools[entry.toolType] then
+						tools[entry.toolType] = entry
+					end
+				end
+			end
+		end
+		if store.hand and store.hand.toolType == "sword" and not tools.sword then
+			tools.sword = store.hand
+		end
+		store.tools = tools
+	end
+
 	local function syncFromClientStore(st)
 		if type(st) ~= "table" then return end
 		if type(st.Inventory) == "table" then
@@ -217,16 +278,17 @@ function bridge.buildRuntimeContext(opts)
 				if type(observed.inventory.items) ~= "table" then observed.inventory.items = {} end
 				if type(observed.inventory.armor) ~= "table" then observed.inventory.armor = {} end
 				store.inventory = observed
-				store.hand = observed.inventory.hand
+				store.hand = buildToolEntry(observed.inventory.hand)
 			elseif type(st.Inventory.inventory) == "table" then
 				if type(st.Inventory.inventory.items) ~= "table" then st.Inventory.inventory.items = {} end
 				if type(st.Inventory.inventory.armor) ~= "table" then st.Inventory.inventory.armor = {} end
 				store.inventory = st.Inventory
-				store.hand = st.Inventory.inventory.hand
+				store.hand = buildToolEntry(st.Inventory.inventory.hand)
 			else
 				store.inventory = { inventory = { items = {}, armor = {} } }
 				store.hand = nil
 			end
+			rebuildToolsFromInventory()
 		end
 		if st.Game and st.Game.matchState ~= nil then
 			store.matchState = st.Game.matchState
@@ -292,6 +354,45 @@ function bridge.buildRuntimeContext(opts)
 			if ind == "FishingMinigameController" then
 				return { startMinigame = function() end }
 			end
+			if ind == "SwordController" then
+				local fallbackCtrl = {
+					lastSwing = 0,
+					lastAttack = 0,
+					sendServerRequest = function(_, target, chargeRatio, options)
+						local char = lplr and lplr.Character
+						local cam = Workspace.CurrentCamera
+						local handTool = store.hand and store.hand.tool
+						if not (char and char.PrimaryPart and target and handTool) then return false end
+						local remote = self.Client and self.Client:Get(remotes.AttackEntity)
+						if not remote or type(remote.SendToServer) ~= "function" then return false end
+						local raycast
+						if type(options) == "table" and options.rayDirection and cam then
+							raycast = { cameraPosition = { value = cam.CFrame.Position }, cursorDirection = { value = options.rayDirection } }
+						end
+						local swingStart = type(options) == "table" and options.swingStartTime or nil
+						remote:SendToServer({
+							weapon = handTool,
+							entityInstance = target,
+							validate = {
+								raycast = raycast,
+								targetPosition = { value = target:GetPivot().Position },
+								selfPosition = { value = char:GetPivot().Position },
+							},
+							chargedAttack = { chargeRatio = chargeRatio or 0 },
+							timeSinceSwingStart = (swingStart and swingStart ~= 0) and (Workspace:GetServerTimeNow() - swingStart) or nil,
+						})
+						return true
+					end,
+					attackEntity = function(ctrlSelf, target, direction, _charge, _effect)
+						local now = Workspace:GetServerTimeNow()
+						ctrlSelf.lastAttack = now
+						ctrlSelf.lastSwing = os.clock()
+						return ctrlSelf:sendServerRequest(target, 0, { rayDirection = direction })
+					end,
+				}
+				rawset(self, ind, fallbackCtrl)
+				return fallbackCtrl
+			end
 			return nil
 		end,
 	})
@@ -317,7 +418,7 @@ function bridge.buildRuntimeContext(opts)
 	end
 
 	local function switchItem(tool, delayTime)
-		delayTime = delayTime or 0.05
+		delayTime = type(delayTime) == "number" and delayTime or 0.05
 		if store.handHeld(tool) then return false end
 		local check = lplr and lplr.Character and lplr.Character:FindFirstChild("HandInvItem")
 		if check and check.Value ~= tool and tool and tool.Parent ~= nil then
@@ -389,7 +490,9 @@ function bridge.buildRuntimeContext(opts)
 		end,
 		sortmethods = {
 			Distance = function(a, b)
-				return (a.RootPart and b.RootPart) and a.RootPart.Position.Magnitude < b.RootPart.Position.Magnitude or false
+				local ea = type(a) == "table" and a.Entity or a
+				local eb = type(b) == "table" and b.Entity or b
+				return (ea and eb and ea.RootPart and eb.RootPart) and ea.RootPart.Position.Magnitude < eb.RootPart.Position.Magnitude or false
 			end,
 		},
 		exec = {

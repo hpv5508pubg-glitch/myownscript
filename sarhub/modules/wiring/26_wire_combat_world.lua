@@ -526,6 +526,7 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 	local RunLoops = runtimeCtx.RunLoops
 	local connections = runtimeCtx.slinkyConnections
 	local lplr = runtimeCtx.lplr
+	local playersService = runtimeCtx.playersService
 	local predictionLib = runtimeCtx.prediction or runtimeCtx.Prediction
 	local sortmethods = runtimeCtx.sortmethods or {}
 	local targetinfo = runtimeCtx.targetinfo
@@ -805,6 +806,8 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 			targetPosition = { value = Vector3.zero },
 			selfPosition = { value = Vector3.zero },
 		},
+		chargedAttack = { chargeRatio = 0 },
+		timeSinceSwingStart = 0,
 		weapon = nil,
 		entityInstance = nil,
 	}
@@ -828,6 +831,12 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 				pcall(function()
 					char.PrimaryPart = root
 				end)
+			end
+			local realHandInv = char and char:FindFirstChild("HandInvItem")
+			if realHandInv and realHandInv.Value ~= nil then
+				handInvValue.Value = realHandInv.Value
+			elseif store and store.hand and store.hand.tool then
+				handInvValue.Value = store.hand.tool
 			end
 		end,
 		aliveGuard = function()
@@ -906,9 +915,17 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 			return false
 		end,
 		swordRemote = swordRemote,
-		noteSwing = function(_targetChar)
+		noteSwing = function(targetChar)
 			if bedwars and bedwars.SwordController then
-				bedwars.SwordController.lastSwing = tick()
+				bedwars.SwordController.lastSwing = os.clock()
+			end
+			if targetinfo and targetinfo.Targets then
+				local expiry = os.clock() + 5
+				if sharedCombatState.KillauraTarget then
+					targetinfo.Targets[sharedCombatState.KillauraTarget] = expiry
+				elseif targetChar then
+					targetinfo.Targets[targetChar] = expiry
+				end
 			end
 		end,
 		requestProjectileEvent = requestProjectileEvent,
@@ -922,6 +939,28 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 			return false
 		end,
 	}
+
+	if entitylib and not entitylib._sarhubNpcHooked and type(entitylib.addEntity) == "function" then
+		entitylib._sarhubNpcHooked = true
+		local function tryAddNpc(inst)
+			if typeof(inst) ~= "Instance" or not inst:IsA("Model") then return end
+			if playersService and playersService:GetPlayerFromCharacter(inst) then return end
+			if inst:FindFirstChildOfClass("Humanoid") and (inst.PrimaryPart or inst:FindFirstChild("HumanoidRootPart")) then
+				pcall(entitylib.addEntity, inst, nil)
+			end
+		end
+		for _, child in ipairs(workspace:GetChildren()) do
+			tryAddNpc(child)
+		end
+		table.insert(connections, workspace.ChildAdded:Connect(function(child)
+			task.defer(tryAddNpc, child)
+		end))
+		table.insert(connections, workspace.ChildRemoved:Connect(function(child)
+			if type(entitylib.removeEntity) == "function" then
+				pcall(entitylib.removeEntity, child)
+			end
+		end))
+	end
 
 	local function onKillauraToggle(enabled)
 		if enabled then
@@ -995,6 +1034,7 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 	})
 	targetFilter = killauraModule:targets({
 		players = true,
+		npcs = true,
 		walls = false,
 		milo = false,
 	})
@@ -1135,6 +1175,7 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 				Wallcheck = wallcheck,
 				Players = players,
 				NPCs = npcs,
+				Part = "RootPart",
 				Limit = maxTargets,
 				Sort = sortFn,
 				Milo = extraFilter,
@@ -1180,7 +1221,7 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 		handCache = { HandInv = handInvValue },
 		equipTool = function(tool, _delay)
 			if type(runtimeCtx.switchItem) == "function" and tool then
-				local ok = pcall(runtimeCtx.switchItem, tool, true)
+				local ok = pcall(runtimeCtx.switchItem, tool, 0)
 				return ok
 			end
 			return false
@@ -1311,6 +1352,7 @@ local function wireProjectileTracers(runtimeCtx, modules)
 	local RunLoops = runtimeCtx.RunLoops
 	local connections = runtimeCtx.slinkyConnections
 	local lplr = runtimeCtx.lplr
+	local playersService = runtimeCtx.playersService
 	local tweenService = runtimeCtx.tweenService
 	local predictionLib = runtimeCtx.prediction or runtimeCtx.Prediction
 	local tracerMod = modules.projectileTracer
@@ -1564,6 +1606,7 @@ local function wireScaffold(runtimeCtx, modules)
 	local inputService = runtimeCtx.inputService
 	local RunLoops = runtimeCtx.RunLoops
 	local lplr = runtimeCtx.lplr
+	local playersService = runtimeCtx.playersService
 	local getWool = runtimeCtx.getWool
 	local getItem = runtimeCtx.getItem
 	local scaffoldMod = modules.scaffold
@@ -1582,8 +1625,17 @@ local function wireScaffold(runtimeCtx, modules)
 
 	local function getSelectedBlockType()
 		local hand = store and store.hand
-		if hand and hand.toolType == "block" and hand.tool and (not woolOnlyToggle or not woolOnlyToggle.enabled or hand.tool.Name:find("wool", 1, true)) then
-			return hand.tool.Name
+		if hand then
+			local handName = (type(hand.itemType) == "string" and hand.itemType ~= "" and hand.itemType)
+				or (hand.tool and hand.tool.Name)
+			local isBlock = hand.toolType == "block"
+				or (type(hand.meta) == "table" and hand.meta.block ~= nil)
+				or (handName and bedwars and type(bedwars.ItemMeta) == "table" and type(bedwars.ItemMeta[handName]) == "table" and bedwars.ItemMeta[handName].block ~= nil)
+			if isBlock and type(handName) == "string" and handName ~= "" then
+				if not woolOnlyToggle or not woolOnlyToggle.enabled or handName:find("wool", 1, true) then
+					return handName
+				end
+			end
 		end
 		if type(getWool) == "function" then
 			local woolItem = getWool()
@@ -1700,8 +1752,44 @@ local function wireScaffold(runtimeCtx, modules)
 			return cell * 3
 		end,
 		placeBlock = function(worldPos, itemType, animate)
-			if bedwars and type(bedwars.placeBlock) == "function" and type(itemType) == "string" then
-				return bedwars.placeBlock(worldPos, itemType, animate == true)
+			if type(itemType) ~= "string" or itemType == "" then
+				return false
+			end
+			local hand = store and store.hand
+			local handName = hand and ((type(hand.itemType) == "string" and hand.itemType) or (hand.tool and hand.tool.Name))
+			if handName ~= itemType and type(runtimeCtx.switchItem) == "function" then
+				local invItem = type(getItem) == "function" and getItem(itemType) or nil
+				if type(invItem) == "table" and invItem.tool ~= nil then
+					pcall(runtimeCtx.switchItem, invItem.tool, 0)
+				end
+			end
+			if bedwars and type(bedwars.placeBlock) == "function" then
+				local ok, res = pcall(bedwars.placeBlock, worldPos, itemType, animate == true)
+				if ok and res ~= false then
+					return true
+				end
+			end
+			local client = bedwars and bedwars.Client
+			if client and type(client.Get) == "function" then
+				local okGet, remote = pcall(client.Get, client, "PlaceBlock")
+				if okGet and remote then
+					local cell = toBlockCell(worldPos)
+					if bedwars and type(bedwars.BlockController) == "table" and type(bedwars.BlockController.getBlockPosition) == "function" then
+						local okPos, bcCell = pcall(bedwars.BlockController.getBlockPosition, bedwars.BlockController, worldPos)
+						if okPos and bcCell then
+							cell = bcCell
+						end
+					end
+					local payload = { blockType = itemType, position = cell }
+					if type(remote.CallServerAsync) == "function" then
+						local okCall = pcall(remote.CallServerAsync, remote, payload)
+						if okCall then return true end
+					end
+					if type(remote.CallServer) == "function" then
+						local okCall = pcall(remote.CallServer, remote, payload)
+						if okCall then return true end
+					end
+				end
 			end
 			return false
 		end,
@@ -1768,6 +1856,7 @@ local function wireProjectileAura(runtimeCtx, modules, motionTracker, targetScan
 	local RunLoops = runtimeCtx.RunLoops
 	local targetinfo = runtimeCtx.targetinfo
 	local lplr = runtimeCtx.lplr
+	local playersService = runtimeCtx.playersService
 	local switchItem = runtimeCtx.switchItem
 	local projAuraMod = modules.projectileAura
 	local scannerMod = modules.targetScanner
@@ -2027,14 +2116,14 @@ local function wireProjectileAura(runtimeCtx, modules, motionTracker, targetScan
 		end
 		local prevHandTool = store and store.hand and store.hand.tool
 		if type(switchItem) == "function" then
-			pcall(switchItem, itemData.tool, true)
+			pcall(switchItem, itemData.tool, 0)
 		end
 		local fired = fireProjectileFn(itemData.tool, ammoType or projectileType, projectileType, origin, targetPos, dir.Unit * launchSpeed, 1)
 		if fired and targetinfo and targetinfo.Targets then
 			targetinfo.Targets[target] = tick() + 1
 		end
 		if type(switchItem) == "function" and prevHandTool and prevHandTool ~= itemData.tool then
-			pcall(switchItem, prevHandTool, false)
+			pcall(switchItem, prevHandTool, 0)
 		end
 		if type(genv) == "table" then
 			genv.ProjectileAuraFiringLock = false
@@ -2111,6 +2200,7 @@ local function wireSelfKnockback(runtimeCtx, modules)
 	local RunLoops = runtimeCtx.RunLoops
 	local connections = runtimeCtx.slinkyConnections
 	local lplr = runtimeCtx.lplr
+	local playersService = runtimeCtx.playersService
 	local getItem = runtimeCtx.getItem
 	local selfKbMod = modules.selfKnockback
 
@@ -2208,20 +2298,27 @@ function CombatWorldWiring.Init(runtimeCtx, modulesOverride)
 	end
 
 	local modules = resolveAllModules(modulesOverride, runtimeCtx)
-	local sharedCombatState = {
-		matchState = runtimeCtx.store and runtimeCtx.store.matchState or 0,
+	local sharedCombatState = setmetatable({
 		KillauraTarget = nil,
 		Spinning = false,
 		StunnedUntil = 0,
 		Elk = nil,
-		hand = runtimeCtx.store and runtimeCtx.store.hand,
 		selectedHand = function()
 			return runtimeCtx.store and runtimeCtx.store.selectedHand
 		end,
 		selfDead = function()
 			return not runtimeCtx.entitylib or not runtimeCtx.entitylib.isAlive
 		end,
-	}
+	}, {
+		__index = function(_, key)
+			if key == "hand" then
+				return runtimeCtx.store and runtimeCtx.store.hand or nil
+			elseif key == "matchState" then
+				return runtimeCtx.store and runtimeCtx.store.matchState or 0
+			end
+			return nil
+		end,
+	})
 
 	local motionTracker = wireMotionTracker(runtimeCtx, modules.motionPredictor)
 	local targetScannerCtx = buildTargetScannerCtx(runtimeCtx)

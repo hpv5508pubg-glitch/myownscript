@@ -551,6 +551,50 @@ local function buildSarHubUI(opts)
 		return item
 	end
 
+	function slinky:overlay(name, props)
+		props = type(props) == "table" and props or {}
+		local width = props.categorySize or 280
+		local height = props.height or 64
+		local overlayFrame = Instance.new("Frame")
+		overlayFrame.Name = tostring(name or "Overlay") .. "Overlay"
+		overlayFrame.BackgroundTransparency = 1
+		overlayFrame.BorderSizePixel = 0
+		overlayFrame.Size = UDim2.fromOffset(width, height)
+		overlayFrame.Position = props.position or UDim2.new(0.5, -math.floor(width / 2), 0.72, 0)
+		overlayFrame.Visible = true
+		overlayFrame.Active = false
+		overlayFrame.Parent = scaledGui
+
+		local overlayObj = {
+			name = name,
+			frame = overlayFrame,
+			switch = { enabled = false },
+			_cleanups = {},
+		}
+
+		function overlayObj:clean(item)
+			table.insert(self._cleanups, item)
+			return slinky:clean(item)
+		end
+
+		function overlayObj:Destroy()
+			for _, c in ipairs(self._cleanups) do
+				if typeof(c) == "RBXScriptConnection" then
+					pcall(function() c:Disconnect() end)
+				elseif type(c) == "function" then
+					pcall(c)
+				end
+			end
+			table.clear(self._cleanups)
+			if overlayFrame and overlayFrame.Parent then
+				overlayFrame:Destroy()
+			end
+		end
+
+		table.insert(self.windows, overlayObj)
+		return overlayObj
+	end
+
 	function slinky:notify(title, text, duration, kind)
 		withElevated(function()
 			local card = Instance.new("Frame")
