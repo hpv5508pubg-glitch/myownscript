@@ -170,6 +170,12 @@ local EXTRA_PACKS = {
 	"modules/pw_extra/move_extra.lua",
 	"modules/pw_extra/world_extra.lua",
 	"modules/pw_extra/visuals_extra.lua",
+	"modules/pw_extra/projectile_aimbot.lua",
+	"modules/pw_extra/target_info.lua",
+	"modules/pw_extra/missing_a_combat.lua",
+	"modules/pw_extra/missing_a_move.lua",
+	"modules/pw_extra/missing_b_visuals.lua",
+	"modules/pw_extra/missing_b_utility.lua",
 }
 for _, packPath in ipairs(EXTRA_PACKS) do
 	runWiring(packPath, function(m)
