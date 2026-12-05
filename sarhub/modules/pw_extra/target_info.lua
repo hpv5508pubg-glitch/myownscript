@@ -4,8 +4,17 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
 
 local TargetInfoMod = {}
+
+local NPC_AVATARS = {
+	["Gather Bot"] = "rbxassetid://96983212157323",
+	["Target Dummy"] = "rbxassetid://95634870785506",
+	["Headhunt Skull"] = "rbxassetid://124040322194445",
+	["Voidware Bot"] = "rbxassetid://109622127856677",
+}
+local NPC_AVATAR_LIST = { "Gather Bot", "Target Dummy", "Headhunt Skull", "Voidware Bot" }
 
 local function nowFor(expire)
 	if expire > 1e8 and type(tick) == "function" then
@@ -118,7 +127,7 @@ function TargetInfoMod.Init(ctx)
 	holder.BorderSizePixel = 0
 	holder.Size = UDim2.fromOffset(WIDTH, HEIGHT)
 	holder.Visible = false
-	holder.Parent = overlay.frame
+	holder.Parent = overlay.frame or overlay.Children or overlay.Object
 
 	local holderCorner = Instance.new("UICorner")
 	holderCorner.CornerRadius = UDim.new(0, 14)
@@ -233,10 +242,20 @@ function TargetInfoMod.Init(ctx)
 	local useDamageTint = true
 	local showWhenNoTarget = false
 	local bgTransparency = 0.15
+	local selectedNpcAvatar = NPC_AVATARS["Gather Bot"]
+	local aimRange = 300
+	local aimFov = 15
+	local playerLinger = 1.5
 	local lastTarget = nil
 	local lastHealth = nil
 	local hurtAlpha = 0
 	local activeTween = nil
+	local hpMem = setmetatable({}, { __mode = "k" })
+	local npcAimActive = setmetatable({}, { __mode = "k" })
+	local rayParams = RaycastParams and RaycastParams.new and RaycastParams.new() or nil
+	if rayParams then
+		rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	end
 
 	local targetinfo = type(ctx.targetinfo) == "table" and ctx.targetinfo or {}
 	targetinfo.Targets = type(targetinfo.Targets) == "table" and targetinfo.Targets or {}
@@ -269,8 +288,146 @@ function TargetInfoMod.Init(ctx)
 		end
 	end
 
+	local function resolveAvatar(data)
+		if data and data.userId and data.userId > 0 then
+			return string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", data.userId)
+		end
+		return selectedNpcAvatar
+	end
+
+	local function getEntityList()
+		local lib = ctx.entitylib or ctx.entities
+		if type(lib) == "table" and type(lib.List) == "table" then
+			return lib.List
+		end
+		local vape = ctx.vape or (shared and shared.vape)
+		local vEnt = vape and vape.Libraries and vape.Libraries.entity
+		if type(vEnt) == "table" and type(vEnt.List) == "table" then
+			return vEnt.List
+		end
+		return nil
+	end
+
+	local function scanAimAndHits(self, now)
+		local list = getEntityList()
+		if not list then
+			return
+		end
+
+		local lplr = ctx.lplr or Players.LocalPlayer
+		local lchar = lplr and lplr.Character
+		local cam = Workspace and Workspace.CurrentCamera
+		local origin = cam and cam.CFrame.Position
+		local look = cam and cam.CFrame.LookVector
+
+		-- Clear previous frame's aim-only NPCs; if still aimed or hit this frame, they'll be re-added.
+		for npcEntity in pairs(npcAimActive) do
+			npcAimActive[npcEntity] = nil
+			self.Targets[npcEntity] = nil
+		end
+
+		local aimedEntity = nil
+		local bestAng = math.huge
+
+		-- 1. Direct camera raycast up to aimRange
+		if cam and origin and look and rayParams and Workspace.Raycast then
+			rayParams.FilterDescendantsInstances = lchar and { lchar, cam } or { cam }
+			local hitRes = Workspace:Raycast(origin, look * aimRange, rayParams)
+			if hitRes and hitRes.Instance then
+				for _, e in ipairs(list) do
+					local char = e.Character or e.Model
+					if char and hitRes.Instance:IsDescendantOf(char) then
+						aimedEntity = e
+						break
+					end
+				end
+			end
+		end
+
+		-- 2. Tight FOV cone fallback + HP drop combat hit detection
+		for _, e in ipairs(list) do
+			local hum = e.Humanoid or (e.Character and e.Character:FindFirstChildOfClass("Humanoid"))
+			if hum and hum.Health > 0 then
+				local prev = hpMem[hum]
+				hpMem[hum] = hum.Health
+				if prev and hum.Health < prev - 0.01 then
+					local isPlayer = (e.Player ~= nil)
+					self.Targets[e] = now + (isPlayer and playerLinger or 0)
+					if not isPlayer then
+						npcAimActive[e] = true
+					end
+				end
+
+				if not aimedEntity and cam and origin and look then
+					local root = e.RootPart or e.PrimaryPart or (e.Character and (e.Character:FindFirstChild("Head") or e.Character:FindFirstChild("HumanoidRootPart")))
+					if root then
+						local aimPos = root.Position
+						local to = aimPos - origin
+						local dist = to.Magnitude
+						if dist > 0 and dist <= aimRange then
+							local ang = math.deg(math.acos(math.clamp(look:Dot(to.Unit), -1, 1)))
+							if ang <= (aimFov * 0.5) and ang < bestAng then
+								local visible = true
+								if rayParams and Workspace.Raycast then
+									local char = e.Character or e.Model
+									rayParams.FilterDescendantsInstances = lchar and { lchar, char, cam } or { char, cam }
+									local wallHit = Workspace:Raycast(origin, to, rayParams)
+									if wallHit and wallHit.Instance and wallHit.Instance.CanCollide and (wallHit.Instance.Transparency or 0) < 0.9 then
+										visible = false
+									end
+								end
+								if visible then
+									aimedEntity = e
+									bestAng = ang
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if aimedEntity then
+			local isPlayer = (aimedEntity.Player ~= nil)
+			if isPlayer then
+				self.Targets[aimedEntity] = now + playerLinger
+			else
+				self.Targets[aimedEntity] = now
+				npcAimActive[aimedEntity] = true
+			end
+		end
+	end
+
+	local function patchVapeTargetInfo()
+		local vape = ctx.vape or (shared and shared.vape)
+		local vTi = vape and vape.Libraries and vape.Libraries.targetinfo
+		if type(vTi) ~= "table" or vTi == targetinfo or type(vTi.Object) ~= "Instance" then
+			return
+		end
+		local avatar = vTi.Object:FindFirstChild("Avatar")
+		if not avatar or not avatar:IsA("ImageLabel") then
+			return
+		end
+		local best, bestExp = nil, -math.huge
+		if type(vTi.Targets) == "table" then
+			for ent, exp in pairs(vTi.Targets) do
+				if type(exp) == "number" and exp > bestExp then
+					bestExp = exp
+					best = ent
+				end
+			end
+		end
+		if best then
+			local d = resolveTargetData(best)
+			if d then
+				avatar.Image = resolveAvatar(d)
+			end
+		end
+	end
+
 	function targetinfo:Reset()
 		table.clear(self.Targets)
+		table.clear(npcAimActive)
 		self.Health = 0
 		self.MaxHealth = 0
 		lastTarget = nil
@@ -291,6 +448,10 @@ function TargetInfoMod.Init(ctx)
 
 	function targetinfo:Update(dt)
 		dt = tonumber(dt) or 0.016
+		local now = os.clock()
+		scanAimAndHits(self, now)
+		patchVapeTargetInfo()
+
 		local bestEntity = nil
 		local bestExpire = -math.huge
 
@@ -336,13 +497,8 @@ function TargetInfoMod.Init(ctx)
 			distanceLabel.Text = ""
 		end
 
-		if data.userId then
-			npcBadge.Visible = false
-			headshot.Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150", data.userId)
-		else
-			headshot.Image = ""
-			npcBadge.Visible = true
-		end
+		npcBadge.Visible = false
+		headshot.Image = resolveAvatar(data)
 
 		if useDamageTint and lastTarget == bestEntity and lastHealth and data.health < lastHealth then
 			hurtAlpha = 1
@@ -372,13 +528,17 @@ function TargetInfoMod.Init(ctx)
 		about = "Target Info overlay card (dark-navy + electric-blue).",
 		default = false,
 		toggled = function(on)
-			overlay.switch.enabled = on
+			if overlay.switch then
+				overlay.switch.enabled = on
+			end
 			if on then
 				if not renderConn then
 					renderConn = RunService.RenderStepped:Connect(function(dt)
 						targetinfo:Update(dt)
 					end)
-					overlay:clean(renderConn)
+					if type(overlay.clean) == "function" then
+						overlay:clean(renderConn)
+					end
 				end
 				targetinfo:Update(0)
 			else
@@ -423,6 +583,46 @@ function TargetInfoMod.Init(ctx)
 		changed = function(val)
 			bgTransparency = val
 			holder.BackgroundTransparency = val
+		end,
+	})
+
+	if type(mod.dropdown) == "function" then
+		mod:dropdown("NPC Avatar", {
+			list = NPC_AVATAR_LIST,
+			default = "Gather Bot",
+			changed = function(val)
+				selectedNpcAvatar = NPC_AVATARS[val] or NPC_AVATARS["Gather Bot"]
+			end,
+		})
+	end
+
+	mod:slider("Aim range", {
+		min = 30,
+		max = 300,
+		default = 300,
+		step = 5,
+		changed = function(val)
+			aimRange = val
+		end,
+	})
+
+	mod:slider("Aim FOV", {
+		min = 5,
+		max = 60,
+		default = 15,
+		step = 1,
+		changed = function(val)
+			aimFov = val
+		end,
+	})
+
+	mod:slider("Player linger", {
+		min = 1.0,
+		max = 2.0,
+		default = 1.5,
+		step = 0.1,
+		changed = function(val)
+			playerLinger = val
 		end,
 	})
 end
