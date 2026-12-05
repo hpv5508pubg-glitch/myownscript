@@ -79,6 +79,12 @@ return {
 
 		-- 1. SilentAim
 		if combat and not slinky.modules.SilentAim then
+			shared.__SarHub_SilentAim = shared.__SarHub_SilentAim or {
+				active = false,
+				targetPos = nil,
+				origin = nil,
+				source = nil,
+			}
 			local silentAim
 			local modeOpt, methodOpt, rangeOpt, wallcheckOpt, autoFireOpt
 			local oldNamecall, oldRay
@@ -161,6 +167,11 @@ return {
 							end
 						end)
 					else
+						if shared.__SarHub_SilentAim then
+							shared.__SarHub_SilentAim.active = false
+							shared.__SarHub_SilentAim.targetPos = nil
+							shared.__SarHub_SilentAim.origin = nil
+						end
 						if oldRay and type(hookfunction) == "function" then
 							pcall(hookfunction, Ray.new, oldRay)
 							oldRay = nil

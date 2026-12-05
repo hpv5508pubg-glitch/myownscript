@@ -38,11 +38,12 @@ local function CanRunKillaura4038(ctx)
 	end
 
 	local useSelected = ctx.useSelectedHand.enabled
-	local activeHand = useSelected and hand or ctx.getFallbackHand()
+	local requireEq = ctx.requireEquipped and ctx.requireEquipped.enabled
+	local activeHand = (useSelected or requireEq) and hand or ctx.getFallbackHand()
 	if not activeHand or not activeHand.tool then return false end
 
-	if useSelected then
-		if hand.toolType ~= "sword" then
+	if useSelected or requireEq then
+		if not hand or not hand.tool or hand.toolType ~= "sword" then
 			return false
 		elseif ctx.controllers.DaoController and ctx.controllers.DaoController.chargingMaid then
 			return false
@@ -182,15 +183,13 @@ local function ExecuteKillauraHit3684(ctx)
 			if not ctx.rateGate or not ctx.rateGate(ctx.swordRemote) then
 				ctx.swordRemote:FireServer(ctx.attackPayload)
 			end
-			ctx.noteSwing(tChar)
+			ctx.noteSwing(tChar, target)
 
 			hitState.RequestAt = (hitState.RequestAt % 8) + 1
 			hitState.RequestRing[hitState.RequestAt] = target
 			pcall(ctx.requestProjectileEvent.Fire, ctx.requestProjectileEvent, hitState.RequestAt)
 
-			if ctx.projAuraModule and ctx.projAuraModule.enabled then
-				task.spawn(ctx.fireProjectileAtTarget, target)
-			elseif ctx.killauraFireProjectile then
+			if ctx.killauraFireProjectile then
 				task.spawn(ctx.killauraFireProjectile, target)
 			end
 
@@ -201,11 +200,9 @@ local function ExecuteKillauraHit3684(ctx)
 		end
 	end
 
-	if rideCandidate and not ((ctx.projAuraModule and ctx.projAuraModule.enabled) and clockNow < hitState.FhHoldUntil) then
+	if rideCandidate then
 		hitState.PredTargets[rideCandidate].RideAt = clockNow + interval
-		if ctx.projAuraModule and ctx.projAuraModule.enabled then
-			task.spawn(ctx.fireProjectileAtTarget, rideCandidate, nil, true)
-		elseif ctx.killauraFireProjectile then
+		if ctx.killauraFireProjectile then
 			task.spawn(ctx.killauraFireProjectile, rideCandidate)
 		end
 	end
@@ -290,7 +287,8 @@ local function StepKillaura2977(ctx)
 		ctx.sortByPriority(targets, ctx.killaura.targetPriority.value)
 
 		if #targets > 0 then
-			local equipBlocked = (ctx.combatLocks and ctx.combatLocks.ProjectileAuraFiringLock)
+			local equipBlocked = ctx.useSelectedHand.enabled
+				or (ctx.requireEquipped and ctx.requireEquipped.enabled)
 				or ctx.handLockRef.value
 				or ctx.isEquipBlocked()
 				or (ctx.combatLocks and ctx.combatLocks.itemClaimHeld and ctx.combatLocks.itemClaimHeld())
@@ -348,7 +346,8 @@ local function StepKillaura2977(ctx)
 					ctx.state.KillauraTarget = ent
 					if not ctx.noSwingAnimToggle.enabled and ctx.nextSwingClockRef.value < clockNow then
 						if not ctx.syncToggle2.enabled then
-							ctx.nextSwingClockRef.value = clockNow + ctx.syncThresholdSlider.value
+							local swingInterval = math.max((ctx.swingAnimIntervalSlider and ctx.swingAnimIntervalSlider.value or 0.32), 0.28)
+							ctx.nextSwingClockRef.value = clockNow + swingInterval
 							local hideBase = ctx.hideViewmodelSwingToggle.enabled and not ctx.overrideShowRef.value
 							local hideVm = hideBase and not ctx.sharedState.Debug
 							local playEffect = meta.sword and (hideBase and hideVm or not hideBase)
