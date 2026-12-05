@@ -87,6 +87,7 @@ end
 local slinky = uiLib.Build({ title = "SarHub" })
 slinkyRef = slinky
 shared.slinky = slinky
+shared.vape = slinky._vape
 
 local logConn = LogService.MessageOut:Connect(function(msg, msgType)
 	if type(msg) == "string" and msg:sub(1, 8) == "[SarHub]" then return end
@@ -110,7 +111,6 @@ local MODULE_LIST = {
 	{ key = "18_killaura", short = "killaura", path = "modules/combat/18_killaura.lua" },
 	{ key = "19_scaffold", short = "scaffold", path = "modules/world/19_scaffold.lua" },
 	{ key = "20_autobank", short = "autoBank", path = "modules/world/20_autobank.lua" },
-	{ key = "21_projectile_aura", short = "projectileAura", path = "modules/combat/21_projectile_aura.lua" },
 	{ key = "22_self_knockback", short = "selfKnockback", path = "modules/combat/22_self_knockback.lua" },
 	{ key = "23_esp_boxes", short = "espBoxes", path = "modules/visuals/23_esp_boxes.lua" },
 	{ key = "24_region_lock", short = "regionLock", path = "modules/world/24_region_lock.lua" },
@@ -139,6 +139,7 @@ local runtimeCtx, probed = bridge.buildRuntimeContext({
 	prediction = prediction,
 	modulesMap = modulesMap,
 })
+runtimeCtx.vape = slinky._vape
 shared.bedwars = runtimeCtx
 
 local function runWiring(relPath, callFn)
