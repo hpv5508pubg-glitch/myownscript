@@ -144,6 +144,9 @@ function bridge.probeLiveBedwars(safeRequire)
 	local itemMetaMod = safeRequire(tsFolder:FindFirstChild("item") and tsFolder.item:FindFirstChild("item-meta"))
 	local projMetaMod = safeRequire(tsFolder:FindFirstChild("projectile") and tsFolder.projectile:FindFirstChild("projectile-meta"))
 	local invUtilMod = safeRequire(tsFolder:FindFirstChild("inventory") and tsFolder.inventory:FindFirstChild("inventory-util"))
+	local combatConstMod = safeRequire(tsFolder:FindFirstChild("combat") and tsFolder.combat:FindFirstChild("combat-constant"))
+	local bowConstMod = safeRequire(tsFolder:FindFirstChild("item") and tsFolder.item:FindFirstChild("bow-constants"))
+	local entityUtilMod = safeRequire(tsFolder:FindFirstChild("entity") and tsFolder.entity:FindFirstChild("entity-util"))
 	local ps = lplr and lplr:FindFirstChild("PlayerScripts")
 	local psTs = ps and ps:FindFirstChild("TS")
 	local clientStoreMod = psTs and safeRequire(psTs:FindFirstChild("ui") and psTs.ui:FindFirstChild("store"))
@@ -165,6 +168,9 @@ function bridge.probeLiveBedwars(safeRequire)
 	probed.ItemMeta = itemMetaMod and itemMetaMod.items or nil
 	probed.ProjectileMeta = projMetaMod and projMetaMod.ProjectileMeta or nil
 	probed.InvUtil = invUtilMod and invUtilMod.InventoryUtil or nil
+	probed.CombatConstant = combatConstMod and combatConstMod.CombatConstant or nil
+	probed.BowConstantsTable = bowConstMod and (bowConstMod.BowConstants or bowConstMod) or nil
+	probed.EntityUtil = entityUtilMod and entityUtilMod.EntityUtil or nil
 	probed.Store = clientStoreMod and clientStoreMod.ClientStore or nil
 	probed.SyncEvents = syncEventsMod and syncEventsMod.ClientSyncEvents or nil
 	probed.BlockEngine = blockEngMod and blockEngMod.BlockEngine or nil
@@ -369,6 +375,9 @@ function bridge.buildRuntimeContext(opts)
 	local bedwars = setmetatable({
 		ItemMeta = probed.ItemMeta or {},
 		ProjectileMeta = probed.ProjectileMeta or {},
+		CombatConstant = probed.CombatConstant,
+		BowConstantsTable = probed.BowConstantsTable,
+		EntityUtil = probed.EntityUtil,
 		NetManaged = probed.NetManaged,
 		ResolveNetManaged = resolveNetManaged,
 		Client = probed.Client or fallbackClient,
@@ -396,11 +405,37 @@ function bridge.buildRuntimeContext(opts)
 		end,
 	}, {
 		__index = function(self, ind)
+			if not probed.Knit then
+				local rbx = ReplicatedStorage:FindFirstChild("rbxts_include")
+				local nm = rbx and rbx:FindFirstChild("node_modules")
+				local eg = nm and nm:FindFirstChild("@easy-games")
+				local knitMod = eg and identity.safeRequire(eg:FindFirstChild("knit") and eg.knit:FindFirstChild("src")
+					and eg.knit.src:FindFirstChild("Knit") and eg.knit.src.Knit:FindFirstChild("KnitClient"))
+				if knitMod then
+					probed.Knit = knitMod
+					rawset(self, "Knit", knitMod)
+				end
+			end
 			local ctrls = probed.Knit and probed.Knit.Controllers
 			local ctrl = type(ctrls) == "table" and ctrls[ind] or nil
 			if ctrl ~= nil then
 				rawset(self, ind, ctrl)
 				return ctrl
+			end
+			if ind == "ProjectileController" then
+				local ps = lplr and lplr:FindFirstChild("PlayerScripts")
+				local psTs = ps and ps:FindFirstChild("TS")
+				local ctrlsDir = psTs and psTs:FindFirstChild("controllers")
+				local globalDir = ctrlsDir and ctrlsDir:FindFirstChild("global")
+				local combatDir = globalDir and globalDir:FindFirstChild("combat")
+				local projDir = (combatDir and combatDir:FindFirstChild("projectile")) or (globalDir and globalDir:FindFirstChild("projectile"))
+				local projMod = projDir and identity.safeRequire(projDir:FindFirstChild("projectile-controller"))
+				local resolved = type(projMod) == "table" and (projMod.ProjectileController or projMod.default or projMod) or nil
+				if type(resolved) == "table" and (type(resolved.calculateImportantLaunchValues) == "function" or type(resolved.launchProjectile) == "function") then
+					rawset(self, ind, resolved)
+					return resolved
+				end
+				return nil
 			end
 			if ind == "FishingMinigameController" then
 				return { startMinigame = function() end }

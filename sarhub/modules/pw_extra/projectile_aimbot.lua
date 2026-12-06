@@ -1,26 +1,29 @@
--- Projectile Aimbot: Hybrid / Silent / Camera / Flick with prediction.SolveTrajectory and shared SilentAim hook.
+-- Projectile Aimbot: Hybrid / Silent / Camera / Flick with prediction.SolveTrajectory and ProjectileController + ProjectileFire hooks.
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local BIND_NAME = "SarHub_ProjectileAimbot"
-local DEFAULT_SPEED = 150
+local DEFAULT_SPEED = 100
 local DEFAULT_GRAVITY = 196.2
 
 local RANGED_KEYWORDS = {
 	"bow", "crossbow", "gun", "blunderbuss", "tactical", "headhunter",
-	"fireball", "snowball", "pearl", "blaster", "cannon", "launcher",
+	"fireball", "snowball", "blaster", "cannon", "launcher",
 	"carrot", "lasso", "slingshot", "dart",
 }
 
 shared.__SarHub_SilentAim = shared.__SarHub_SilentAim or {
 	active = false,
 	targetPos = nil,
+	rawTargetPos = nil,
 	origin = nil,
+	speed = DEFAULT_SPEED,
 	gravity = DEFAULT_GRAVITY,
 	predicted = false,
 	source = nil,
+	solveForOrigin = nil,
 }
 
 local function computeAimDirection(shootOrigin, st)
@@ -45,6 +48,19 @@ local function computeAimDirection(shootOrigin, st)
 		end
 	end
 	return delta / dist, aimPoint
+end
+
+local function resolveDirection(launchOrigin, launchSpeed, launchGravity, st)
+	if not (launchOrigin and st and st.active and st.targetPos) then
+		return nil, nil
+	end
+	if type(st.solveForOrigin) == "function" then
+		local dir, aimPt = st.solveForOrigin(launchOrigin, launchSpeed, launchGravity)
+		if dir then
+			return dir, aimPt
+		end
+	end
+	return computeAimDirection(launchOrigin, st)
 end
 
 local function isShooterOriginVec(vec, refOrigin, camOrigin)
@@ -88,14 +104,14 @@ local function redirectVecTable(tbl, origin, targetPos)
 	end
 end
 
-local function installSilentAimHook(ctx)
-	if shared.__SarHub_SilentAim_Installed then
+local function installMetamethodHooks()
+	if shared.__SarHub_SilentAim_MetaInstalled then
 		return true
 	end
 	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
 		return false
 	end
-	shared.__SarHub_SilentAim_Installed = true
+	shared.__SarHub_SilentAim_MetaInstalled = true
 
 	local lplr = Players.LocalPlayer
 	local mouse = lplr and lplr.GetMouse and lplr:GetMouse() or nil
@@ -107,9 +123,9 @@ local function installSilentAimHook(ctx)
 		if st and st.active and st.targetPos and typeof(self) == "Instance"
 			and (method == "FireServer" or method == "InvokeServer") then
 			local nl = self.Name:lower()
-			if nl:find("proj", 1, true) or nl:find("shoot", 1, true) or nl:find("fire", 1, true)
-				or nl:find("launch", 1, true) or nl:find("bow", 1, true) or nl:find("gun", 1, true)
-				or nl:find("throw", 1, true) then
+			if nl == "projectilefire" or nl:find("proj", 1, true) or nl:find("shoot", 1, true)
+				or nl:find("fire", 1, true) or nl:find("launch", 1, true) or nl:find("bow", 1, true)
+				or nl:find("gun", 1, true) or nl:find("throw", 1, true) then
 				local args = table.pack(...)
 				local cam = Workspace.CurrentCamera
 				local camOrigin = cam and cam.CFrame.Position or nil
@@ -118,14 +134,15 @@ local function installSilentAimHook(ctx)
 				local rootOrigin = lpRoot and lpRoot.Position or st.origin or camOrigin
 
 				-- BedWars ProjectileFire(tool, ammoType, projectileType, origin, targetPos, velocity, drawId, meta, firedAt):
-				-- preserve args[4] (origin!) so server validation succeeds and a real projectile spawns.
-				if args.n >= 6 and typeof(args[1]) == "Instance" and type(args[2]) == "string"
+				-- preserve args[4] (origin) so server validation succeeds and a real projectile spawns.
+				if (nl == "projectilefire" or (args.n >= 6 and typeof(args[1]) == "Instance" and type(args[2]) == "string"))
 					and typeof(args[4]) == "Vector3" and typeof(args[5]) == "Vector3" and typeof(args[6]) == "Vector3" then
 					local shootOrigin = args[4]
-					local unitDir, aimPoint = computeAimDirection(shootOrigin, st)
+					local velMag = args[6].Magnitude
+					local unitDir, aimPoint = resolveDirection(shootOrigin, velMag > 1 and velMag or st.speed, st.gravity, st)
 					if unitDir then
-						args[5] = aimPoint
-						args[6] = unitDir * args[6].Magnitude
+						args[5] = aimPoint or (shootOrigin + unitDir * 1000)
+						args[6] = unitDir * velMag
 					end
 				else
 					local shootOrigin = st.origin or rootOrigin or camOrigin or Vector3.zero
@@ -136,22 +153,19 @@ local function installSilentAimHook(ctx)
 							break
 						end
 					end
-					local unitDir, aimPoint = computeAimDirection(shootOrigin, st)
+					local unitDir, aimPoint = resolveDirection(shootOrigin, st.speed, st.gravity, st)
 					if unitDir then
+						local resolvedTarget = aimPoint or (shootOrigin + unitDir * 1000)
 						for i = 1, args.n do
 							local a = args[i]
 							if typeof(a) == "Vector3" then
-								if isShooterOriginVec(a, rootOrigin, camOrigin) then
-									-- never overwrite world-space shooter spawn origin
-								elseif a.Magnitude > 10 then
-									args[i] = unitDir * a.Magnitude
-								elseif math.abs(a.Magnitude - 1) < 0.08 then
+								if not isShooterOriginVec(a, rootOrigin, camOrigin) and math.abs(a.Magnitude - 1) < 0.08 then
 									args[i] = unitDir
 								end
 							elseif typeof(a) == "CFrame" then
-								args[i] = CFrame.lookAt(a.Position, aimPoint)
+								args[i] = CFrame.lookAt(a.Position, resolvedTarget)
 							elseif type(a) == "table" then
-								redirectVecTable(a, shootOrigin, aimPoint)
+								redirectVecTable(a, shootOrigin, resolvedTarget)
 							end
 						end
 					end
@@ -168,43 +182,19 @@ local function installSilentAimHook(ctx)
 		local st = shared.__SarHub_SilentAim
 		if st and st.active and st.targetPos and mouse and self == mouse then
 			if key == "Hit" then
-				return CFrame.new(st.targetPos)
+				return CFrame.new(st.rawTargetPos or st.targetPos)
 			elseif key == "UnitRay" then
 				local cam = Workspace.CurrentCamera
 				local origin = st.origin or (cam and cam.CFrame.Position) or Vector3.zero
-				local dir = st.targetPos - origin
-				if dir.Magnitude > 0.01 then
-					return Ray.new(origin, dir.Unit)
+				local unitDir = resolveDirection(origin, st.speed, st.gravity, st)
+				if unitDir then
+					return Ray.new(origin, unitDir)
 				end
 			end
 		end
 		return oldIndex(self, key)
 	end
 	oldIndex = hookmetamethod(game, "__index", newcclosure and newcclosure(indexHook) or indexHook)
-
-	-- Optional ProjectileController.calculateImportantLaunchValues hook
-	if not shared.__SarHub_SilentAim_ProjHook and type(hookfunction) == "function" then
-		local bedwars = ctx and ctx.bedwars
-		local projCtrl = bedwars and bedwars.ProjectileController
-		if projCtrl and type(projCtrl.calculateImportantLaunchValues) == "function" then
-			shared.__SarHub_SilentAim_ProjHook = true
-			local oldCalc
-			oldCalc = hookfunction(projCtrl.calculateImportantLaunchValues, function(self, projMeta, worldMeta, shootPos, ...)
-				local res = oldCalc(self, projMeta, worldMeta, shootPos, ...)
-				local st = shared.__SarHub_SilentAim
-				if st and st.active and st.targetPos and type(res) == "table" and typeof(res.initialVelocity) == "Vector3" then
-					local origin = typeof(shootPos) == "Vector3" and shootPos or st.origin
-					if origin then
-						local unitDir = computeAimDirection(origin, st)
-						if unitDir then
-							res.initialVelocity = unitDir * res.initialVelocity.Magnitude
-						end
-					end
-				end
-				return res
-			end)
-		end
-	end
 
 	return true
 end
@@ -224,22 +214,26 @@ end
 
 local function getHandInfo(ctx)
 	local store = ctx.store
-	local hand = store and store.hand
-	if hand and (hand.itemType or hand.tool) then
-		return hand
-	end
-	local entitylib = ctx.entitylib
-	local char = entitylib and entitylib.character
-	local handItem = char and char.HandInvItem
-	if handItem and handItem.Value then
-		return {
-			tool = handItem.Value,
-			toolType = handItem.Value.Name,
-			itemType = handItem.Value.Name,
-		}
-	end
+	local storeHand = store and store.hand
 	local lplr = Players.LocalPlayer
 	local lpChar = lplr and lplr.Character
+	local entitylib = ctx.entitylib
+	local char = entitylib and entitylib.character
+	local handInvObj = (lpChar and lpChar:FindFirstChild("HandInvItem")) or (char and char.HandInvItem)
+	local liveTool = handInvObj and handInvObj.Value
+	if liveTool then
+		if storeHand and storeHand.tool == liveTool then
+			return storeHand
+		end
+		return {
+			tool = liveTool,
+			toolType = liveTool.Name,
+			itemType = liveTool.Name,
+		}
+	end
+	if storeHand and (storeHand.itemType or storeHand.tool) then
+		return storeHand
+	end
 	if lpChar and lpChar.FindFirstChildOfClass then
 		local tool = lpChar:FindFirstChildOfClass("Tool")
 		if tool then
@@ -262,14 +256,44 @@ local function resolveProjectileParams(ctx, hand)
 	local projMetaMap = bedwars.ProjectileMeta or {}
 
 	local itemType = hand.itemType or (hand.tool and hand.tool.Name)
+	if itemType == "telepearl" then
+		return false, DEFAULT_SPEED, DEFAULT_GRAVITY
+	end
+
 	local itemMeta = hand.meta or (itemType and itemMetaMap[itemType])
 	local src = itemMeta and not itemMeta.sword and (itemMeta.projectileSource or itemMeta.projectile or (itemMeta.block and itemMeta.block.projectileSource))
 
 	local isRanged = type(src) == "table" or src == true or isRangedName(itemType)
 	local projType = itemType
 	if type(src) == "table" and type(src.projectileType) == "function" then
-		local ok, resolved = pcall(src.projectileType, nil)
-		if ok and type(resolved) == "string" then
+		local resolved
+		if type(src.ammoItemTypes) == "table" then
+			for _, ammo in ipairs(src.ammoItemTypes) do
+				if ctx.getItem and ctx.getItem(ammo) then
+					local ok, pt = pcall(src.projectileType, ammo)
+					if ok and type(pt) == "string" then
+						resolved = pt
+						break
+					end
+				end
+			end
+			if not resolved and src.ammoItemTypes[1] ~= nil then
+				local ok, pt = pcall(src.projectileType, src.ammoItemTypes[1])
+				if ok and type(pt) == "string" then
+					resolved = pt
+				end
+			end
+		end
+		if not resolved then
+			local ok, pt = pcall(src.projectileType, nil)
+			if ok and type(pt) == "string" then
+				resolved = pt
+			end
+		end
+		if resolved then
+			if resolved == "telepearl" then
+				return false, DEFAULT_SPEED, DEFAULT_GRAVITY
+			end
 			projType = resolved
 		end
 	end
@@ -292,6 +316,55 @@ local function isTriggerActive(triggerMode)
 		return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
 	elseif triggerMode == "Hold RMB" then
 		return UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+	end
+	return true
+end
+
+local function isPartIgnoredForWalls(inst)
+	return inst and (not inst.CanCollide or inst.Transparency >= 0.9)
+end
+
+local function buildWallRayParams(localChar)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = localChar and { localChar } or {}
+	params.IgnoreWater = true
+	return params
+end
+
+local function isLineClear(origin, targetPos, params, targetChar)
+	local dir = targetPos - origin
+	if dir.Magnitude <= 0.01 then
+		return true
+	end
+	local clearRay = RaycastParams.new()
+	clearRay.FilterType = params.FilterType
+	clearRay.FilterDescendantsInstances = params.FilterDescendantsInstances
+		and table.clone(params.FilterDescendantsInstances) or {}
+	clearRay.IgnoreWater = params.IgnoreWater
+	clearRay.RespectCanCollide = params.RespectCanCollide
+	local hit = Workspace:Raycast(origin, dir, clearRay)
+	local seen = 0
+	while hit and hit.Instance do
+		seen += 1
+		if seen > 8 then
+			return false
+		end
+		local inst = hit.Instance
+		if targetChar and inst:IsDescendantOf(targetChar) then
+			return true
+		end
+		if not isPartIgnoredForWalls(inst) then
+			return false
+		end
+		if type(clearRay.AddToFilter) == "function" then
+			clearRay:AddToFilter(inst)
+		else
+			local list = clearRay.FilterDescendantsInstances
+			table.insert(list, inst)
+			clearRay.FilterDescendantsInstances = list
+		end
+		hit = Workspace:Raycast(origin, dir, clearRay)
 	end
 	return true
 end
@@ -319,6 +392,9 @@ return {
 		local fovCircle = nil
 		local inputEndedConn = nil
 		local bound = false
+		local hookedCtrl = nil
+		local origCalc = nil
+		local origLaunch = nil
 
 		local function destroyCircle()
 			if fovCircle then
@@ -330,12 +406,76 @@ return {
 			end
 		end
 
+		local function restoreProjCtrlHooks()
+			if hookedCtrl then
+				if origCalc and hookedCtrl.calculateImportantLaunchValues then
+					hookedCtrl.calculateImportantLaunchValues = origCalc
+				end
+				if origLaunch and hookedCtrl.launchProjectile then
+					hookedCtrl.launchProjectile = origLaunch
+				end
+			end
+			hookedCtrl, origCalc, origLaunch = nil, nil, nil
+		end
+
+		local function ensureProjCtrlHooks()
+			local bedwars = ctx.bedwars
+			local projCtrl = bedwars and bedwars.ProjectileController
+			if type(projCtrl) ~= "table" then
+				return
+			end
+			if hookedCtrl == projCtrl then
+				return
+			end
+			restoreProjCtrlHooks()
+			hookedCtrl = projCtrl
+
+			if type(projCtrl.calculateImportantLaunchValues) == "function" then
+				origCalc = projCtrl.calculateImportantLaunchValues
+				projCtrl.calculateImportantLaunchValues = function(self, projectileHandler, isPreviewBool, tool, ...)
+					local res = origCalc(self, projectileHandler, isPreviewBool, tool, ...)
+					if isPreviewBool == true then
+						return res
+					end
+					local st = shared.__SarHub_SilentAim
+					if st and st.active and st.targetPos and type(res) == "table" and typeof(res.initialVelocity) == "Vector3" then
+						local launchOrigin = typeof(res.positionFrom) == "Vector3" and res.positionFrom or st.origin
+						local launchSpeed = res.initialVelocity.Magnitude
+						local launchGrav = type(res.gravitationalAcceleration) == "number" and res.gravitationalAcceleration or st.gravity
+						local unitDir = resolveDirection(launchOrigin, launchSpeed > 1 and launchSpeed or st.speed, launchGrav, st)
+						if unitDir then
+							res.initialVelocity = unitDir * launchSpeed
+						end
+					end
+					return res
+				end
+			end
+
+			if type(projCtrl.launchProjectile) == "function" then
+				origLaunch = projCtrl.launchProjectile
+				projCtrl.launchProjectile = function(self, itemType, arg3, projectileHandler, tool, ...)
+					local st = shared.__SarHub_SilentAim
+					if st and st.active and st.targetPos and type(projectileHandler) == "table" then
+						local launchOrigin = st.origin
+						local unitDir = resolveDirection(launchOrigin, st.speed, st.gravity, st)
+						if launchOrigin and unitDir then
+							projectileHandler.lockedAimPoint = nil
+							projectileHandler.targetPoint = launchOrigin + unitDir * 1200
+						end
+					end
+					return origLaunch(self, itemType, arg3, projectileHandler, tool, ...)
+				end
+			end
+		end
+
 		local function clearSilentState()
 			local st = shared.__SarHub_SilentAim
 			if st and st.source == "ProjectileAimbot" then
 				st.active = false
 				st.targetPos = nil
+				st.rawTargetPos = nil
 				st.origin = nil
+				st.solveForOrigin = nil
 			end
 		end
 
@@ -350,8 +490,13 @@ return {
 				pcall(function() inputEndedConn:Disconnect() end)
 				inputEndedConn = nil
 			end
+			restoreProjCtrlHooks()
 			clearSilentState()
 			destroyCircle()
+		end
+
+		if type(slinky.clean) == "function" then
+			slinky:clean(cleanup)
 		end
 
 		mod = combat:module("ProjectileAimbot", {
@@ -364,11 +509,13 @@ return {
 
 				local mode = modeDropdown and modeDropdown.value or "Hybrid"
 				if mode == "Hybrid" or mode == "Silent" then
-					installSilentAimHook(ctx)
+					installMetamethodHooks()
+					ensureProjCtrlHooks()
 				end
 
 				local lastBestPos = nil
 				local flickUntil, flickTarget, flickSavedCF = 0, nil, nil
+				local lastTriggerClock = 0
 
 				if not inputEndedConn and UserInputService.InputEnded then
 					inputEndedConn = UserInputService.InputEnded:Connect(function(input)
@@ -423,9 +570,15 @@ return {
 					end
 
 					local triggerMode = triggerDropdown and triggerDropdown.value or "Always"
-					if not isTriggerActive(triggerMode) then
-						clearSilentState()
-						return
+					local triggerDown = isTriggerActive(triggerMode)
+					if triggerDown then
+						lastTriggerClock = os.clock()
+					elseif triggerMode ~= "Always" then
+						-- Preserve Silent state briefly on LMB/RMB release because BedWars bows fire in InputEnded.
+						if (os.clock() - lastTriggerClock) > 0.15 then
+							clearSilentState()
+							return
+						end
 					end
 
 					local hand = getHandInfo(ctx)
@@ -460,43 +613,85 @@ return {
 						fovCircle.Visible = false
 					end
 
-					local origin = cam.CFrame.Position
+					local fovOrigin = cam.CFrame.Position
 					local look = cam.CFrame.LookVector
+					local lpChar = lplr and lplr.Character
+					local lpHead = lpChar and lpChar:FindFirstChild("Head")
+					local shootOrigin = (lpHead and lpHead.Position) or fovOrigin
 					local maxRange = rangeSlider and rangeSlider.value or 250
 					local halfFovRad = math.rad(fovDeg) * 0.5
 					local partChoice = partDropdown and partDropdown.value or "RootPart"
 					local allowPlayers = not targetsFilter or not targetsFilter.players or targetsFilter.players.enabled ~= false
 					local allowNpcs = not targetsFilter or not targetsFilter.npcs or targetsFilter.npcs.enabled ~= false
-					local allowWalls = not targetsFilter or not targetsFilter.walls or targetsFilter.walls.enabled ~= false
+					local wallcheck = not targetsFilter or not targetsFilter.walls or targetsFilter.walls.enabled ~= false
+					local usePred = (predictionToggle and predictionToggle.enabled and prediction and type(prediction.SolveTrajectory) == "function") and true or false
+					local rayParams = buildWallRayParams(lpChar)
+					local okPing, rawPing = pcall(function() return lplr and lplr.GetNetworkPing and lplr:GetNetworkPing() or 0 end)
+					local ping = okPing and type(rawPing) == "number" and rawPing or 0
+					local worldGrav = Workspace.Gravity or DEFAULT_GRAVITY
 
-					local bestEnt, bestAngle, bestAimPos = nil, halfFovRad, nil
+					local function solveTargetFor(ent, aimPart, launchOrigin, launchSpeed, launchGrav)
+						if not usePred then
+							return nil, nil
+						end
+						local root = ent.RootPart
+						if not root then
+							return nil, nil
+						end
+						local vel = root.AssemblyLinearVelocity or root.Velocity or Vector3.zero
+						local offset = aimPart.Position - root.Position
+						local airborne
+						if ent.Humanoid then
+							airborne = ent.Humanoid.FloorMaterial == Enum.Material.Air
+						end
+						local playerHeight = ent.HipHeight or (ent.Humanoid and ent.Humanoid.HipHeight) or 2
+						return prediction.SolveTrajectory(
+							launchOrigin,
+							launchSpeed,
+							launchGrav,
+							root.Position,
+							vel,
+							worldGrav,
+							playerHeight,
+							0,
+							rayParams,
+							offset,
+							ping,
+							airborne,
+							root
+						)
+					end
+
+					local bestEnt, bestPart, bestAngle, bestAimPos, bestPred = nil, nil, halfFovRad, nil, false
 					for _, ent in ipairs((entitylib and entitylib.List) or {}) do
-						if ent and ent.Targetable and ent.RootPart and ent.Humanoid and ent.Humanoid.Health > 0
+						if ent and ent.Targetable and not ent.Friend and ent.RootPart and ent.Humanoid and ent.Humanoid.Health > 0
 							and not (entitylib.isFriendlyNpc and entitylib.isFriendlyNpc(ent.Character, lplr)) then
 							local isPlayer = ent.Player ~= nil
 							if (isPlayer and allowPlayers) or (not isPlayer and allowNpcs) then
 								local aimPart = getAimPart(ent, partChoice)
 								if aimPart then
-									local delta = aimPart.Position - origin
+									local delta = aimPart.Position - fovOrigin
 									local dist = delta.Magnitude
 									if dist > 0.01 and dist <= maxRange then
-										local blocked = false
-										if not allowWalls and Workspace.Raycast then
-											local hit = Workspace:Raycast(origin, delta)
-											if hit and hit.Instance then
-												local char = ent.Character or ent.RootPart.Parent
-												local localChar = lplr and lplr.Character
-												if (not char or not hit.Instance:IsDescendantOf(char)) and (not localChar or not hit.Instance:IsDescendantOf(localChar)) then
-													blocked = true
+										local angle = math.acos(math.clamp(look:Dot(delta.Unit), -1, 1))
+										if angle <= bestAngle then
+											local solved, flightTime = solveTargetFor(ent, aimPart, shootOrigin, speed, gravity)
+											local candPos = solved or aimPart.Position
+											local candPred = solved ~= nil
+											local clear = true
+											if wallcheck then
+												if candPred and flightTime and type(prediction.IsTrajectoryClear) == "function" then
+													clear = prediction.IsTrajectoryClear(shootOrigin, candPos, gravity, flightTime, rayParams, aimPart, isPartIgnoredForWalls)
+												else
+													clear = isLineClear(shootOrigin, aimPart.Position, rayParams, ent.Character or aimPart.Parent)
 												end
 											end
-										end
-										if not blocked then
-											local angle = math.acos(math.clamp(look:Dot(delta.Unit), -1, 1))
-											if angle <= bestAngle then
+											if clear then
 												bestAngle = angle
 												bestEnt = ent
-												bestAimPos = aimPart.Position
+												bestPart = aimPart
+												bestAimPos = candPos
+												bestPred = candPred
 											end
 										end
 									end
@@ -505,69 +700,65 @@ return {
 						end
 					end
 
-					if not bestEnt or not bestAimPos then
+					if not bestEnt or not bestPart or not bestAimPos then
 						clearSilentState()
 						lastBestPos = nil
 						return
 					end
 
-					local isPredicted = (predictionToggle and predictionToggle.enabled and prediction and type(prediction.SolveTrajectory) == "function") and true or false
-					local targetPos = bestAimPos
-					if isPredicted then
-						local root = bestEnt.RootPart
-						local vel = root.AssemblyLinearVelocity or root.Velocity or Vector3.zero
-						local offset = bestAimPos - root.Position
-						local solved = prediction.SolveTrajectory(
-							origin,
-							speed,
-							gravity,
-							root.Position,
-							vel,
-							Workspace.Gravity or DEFAULT_GRAVITY,
-							0,
-							0,
-							nil,
-							offset,
-							0,
-							nil,
-							root
-						)
-						if solved then
-							targetPos = solved
-						else
-							isPredicted = false
-						end
-					end
-
-					if (targetPos - origin).Magnitude < 0.01 then
+					if (bestAimPos - shootOrigin).Magnitude < 0.01 then
 						clearSilentState()
 						return
 					end
 
-					lastBestPos = targetPos
+					lastBestPos = bestAimPos
 					if ctx.targetinfo and ctx.targetinfo.Targets then
 						ctx.targetinfo.Targets[bestEnt] = os.clock() + 1
 					end
 
 					local curMode = modeDropdown and modeDropdown.value or "Hybrid"
 					if curMode == "Hybrid" or curMode == "Silent" then
-						installSilentAimHook(ctx)
+						installMetamethodHooks()
+						ensureProjCtrlHooks()
 						local st = shared.__SarHub_SilentAim
 						st.active = true
-						st.targetPos = targetPos
-						st.origin = origin
+						st.targetPos = bestAimPos
+						st.rawTargetPos = bestPart.Position
+						st.origin = shootOrigin
 						st.speed = speed
 						st.gravity = gravity
-						st.predicted = isPredicted
+						st.predicted = bestPred
 						st.source = "ProjectileAimbot"
+						st.solveForOrigin = function(launchOrigin, launchSpeed, launchGrav)
+							if not (bestEnt and bestEnt.Humanoid and bestEnt.Humanoid.Health > 0 and bestPart and bestPart.Parent) then
+								return nil, nil
+							end
+							local solved = solveTargetFor(bestEnt, bestPart, launchOrigin, launchSpeed or speed, launchGrav or gravity)
+							local pt = solved or bestPart.Position
+							local d = pt - launchOrigin
+							if d.Magnitude <= 0.01 then
+								return nil, nil
+							end
+							if not solved and (launchGrav or gravity) > 0 then
+								local spd = math.max(launchSpeed or speed, 1)
+								local ft = d.Magnitude / spd
+								pt = pt + Vector3.new(0, 0.5 * (launchGrav or gravity) * ft * ft, 0)
+								d = pt - launchOrigin
+								if d.Magnitude <= 0.01 then
+									return nil, nil
+								end
+							end
+							return d.Unit, pt
+						end
 					else
 						clearSilentState()
 					end
 
-					if curMode == "Hybrid" or curMode == "Camera" then
+					if (curMode == "Hybrid" or curMode == "Camera") and (triggerDown or triggerMode == "Always") then
 						local smooth = smoothingSlider and smoothingSlider.value or 6
 						local alpha = math.clamp((dt or (1 / 60)) * math.max(21 - smooth, 1), 0, 1)
-						cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(origin, targetPos), alpha)
+						local aimDir = (bestAimPos - shootOrigin).Unit
+						cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(fovOrigin, fovOrigin + aimDir), alpha)
 					end
 				end
 
@@ -580,10 +771,10 @@ return {
 		triggerDropdown = mod:dropdown("Trigger", { choices = { "Always", "Hold LMB", "Hold RMB" } })
 		fovSlider = mod:slider("FOV", { min = 1, max = 360, default = 90, suffix = "°" })
 		rangeSlider = mod:slider("Range", { min = 10, max = 500, default = 250, suffix = "m" })
-		targetsFilter = mod:targets({ players = true, npcs = true, walls = false })
+		targetsFilter = mod:targets({ players = true, npcs = true, walls = true })
 		predictionToggle = mod:toggle("Prediction", { default = true })
 		smoothingSlider = mod:slider("Smoothing", { min = 1, max = 20, default = 6 })
-		handCheckToggle = mod:toggle("Hand check", { default = false })
+		handCheckToggle = mod:toggle("Hand check", { default = true })
 		firstPersonToggle = mod:toggle("1st Person Only", { default = false })
 		partDropdown = mod:dropdown("Target part", { choices = { "RootPart", "Head" } })
 		fovCircleToggle = mod:toggle("FOV Circle", { default = true })
