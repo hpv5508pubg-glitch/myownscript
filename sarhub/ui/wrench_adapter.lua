@@ -392,6 +392,98 @@ local function wrapTextBox(vapeMod, nameOrProps, propsMaybe)
 	return wrapper
 end
 
+local function attachOptionMethods(target, vComp)
+	target.options = type(target.options) == "table" and target.options or {}
+
+	function target:toggle(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		local w = wrapToggle(vComp, oName, oOpts)
+		target.options[key] = w
+		return w
+	end
+
+	function target:slider(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		local w = wrapSlider(vComp, oName, oOpts)
+		target.options[key] = w
+		return w
+	end
+
+	function target:range(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		local w = wrapRange(vComp, oName, oOpts)
+		target.options[key] = w
+		return w
+	end
+
+	function target:dropdown(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		local w = wrapDropdown(vComp, oName, oOpts)
+		target.options[key] = w
+		return w
+	end
+
+	function target:color(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		local w = wrapColor(vComp, oName, oOpts)
+		target.options[key] = w
+		return w
+	end
+
+	function target:list(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		local w = wrapList(vComp, oName, oOpts)
+		target.options[key] = w
+		return w
+	end
+
+	function target:targets(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		local w = wrapTargets(vComp, oName, oOpts)
+		target.options[key] = w
+		return w
+	end
+
+	function target:keybind(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		local w = wrapKeybind(vComp, oName, oOpts)
+		target.options[key] = w
+		return w
+	end
+
+	function target:textbox(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		local w = wrapTextBox(vComp, oName, oOpts)
+		target.options[key] = w
+		return w
+	end
+
+	function target:button(oName, oOpts)
+		local key, props = parseNameAndProps(oName, oOpts)
+		local cb = props.callback or props.changed or props.Function
+		if vComp and type(vComp.CreateButton) == "function" then
+			local vBtn = vComp:CreateButton({
+				Name = key,
+				Tooltip = props.about or props.tooltip,
+				Function = function()
+					if type(cb) == "function" then cb() end
+				end,
+			})
+			target.options[key] = { _raw = vBtn, row = vBtn and vBtn.Object or nil }
+			return target.options[key]
+		end
+		return nil
+	end
+
+	function target:divider(oName, oOpts)
+		local key = parseNameAndProps(oName, oOpts)
+		if vComp and type(vComp.CreateDivider) == "function" then
+			return vComp:CreateDivider({ Name = key })
+		end
+		return nil
+	end
+end
+
 local function wrapModule(slinky, vCat, nameOrProps, propsMaybe)
 	local name, opts = parseNameAndProps(nameOrProps, propsMaybe)
 	local cb = opts.toggled or opts.callback
@@ -441,76 +533,7 @@ local function wrapModule(slinky, vCat, nameOrProps, propsMaybe)
 		return obj
 	end
 
-	function mod:toggle(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		local w = wrapToggle(vMod, oName, oOpts)
-		mod.options[key] = w
-		return w
-	end
-
-	function mod:slider(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		local w = wrapSlider(vMod, oName, oOpts)
-		mod.options[key] = w
-		return w
-	end
-
-	function mod:range(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		local w = wrapRange(vMod, oName, oOpts)
-		mod.options[key] = w
-		return w
-	end
-
-	function mod:dropdown(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		local w = wrapDropdown(vMod, oName, oOpts)
-		mod.options[key] = w
-		return w
-	end
-
-	function mod:color(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		local w = wrapColor(vMod, oName, oOpts)
-		mod.options[key] = w
-		return w
-	end
-
-	function mod:list(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		local w = wrapList(vMod, oName, oOpts)
-		mod.options[key] = w
-		return w
-	end
-
-	function mod:targets(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		local w = wrapTargets(vMod, oName, oOpts)
-		mod.options[key] = w
-		return w
-	end
-
-	function mod:keybind(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		local w = wrapKeybind(vMod, oName, oOpts)
-		mod.options[key] = w
-		return w
-	end
-
-	function mod:textbox(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		local w = wrapTextBox(vMod, oName, oOpts)
-		mod.options[key] = w
-		return w
-	end
-
-	function mod:divider(oName, oOpts)
-		local key = parseNameAndProps(oName, oOpts)
-		if vMod and type(vMod.CreateDivider) == "function" then
-			return vMod:CreateDivider({ Name = key })
-		end
-		return nil
-	end
+	attachOptionMethods(mod, vMod)
 
 	slinky.modules[name] = mod
 	slinky.moduleCount = slinky.moduleCount + 1
@@ -550,12 +573,18 @@ function M.Build(opts)
 		end
 	end
 
+	function slinky:isMenuOpen()
+		return (vape and vape.ClickGuiOpen == true) or slinky.menuOpen == true
+	end
+
 	function slinky:overlay(nameOrOpts, oOpts)
 		local name, opts = parseNameAndProps(nameOrOpts, oOpts)
 		local cb = opts.toggled or opts.Function
 		local switchState = { enabled = false }
 		local overlayWrapper = {
 			name = name ~= "" and name or "Overlay",
+			enabled = false,
+			options = {},
 			frame = nil,
 		}
 		local vOverlay = nil
@@ -565,8 +594,10 @@ function M.Build(opts)
 				CategorySize = opts.categorySize,
 				Tooltip = opts.about or opts.Tooltip,
 				Function = function(on)
-					switchState.enabled = on == true
-					if type(cb) == "function" then cb(on) end
+					local active = on == true
+					switchState.enabled = active
+					overlayWrapper.enabled = active
+					if type(cb) == "function" then cb(active) end
 				end,
 			})
 			if vOverlay and not vOverlay.Pinned then
@@ -588,6 +619,7 @@ function M.Build(opts)
 				if k == "enabled" then
 					local on = v == true
 					switchState.enabled = on
+					overlayWrapper.enabled = on
 					if vOverlay and vOverlay.Button and vOverlay.Button.Enabled ~= on and type(vOverlay.Button.Toggle) == "function" then
 						vOverlay.Button:Toggle()
 					end
@@ -596,6 +628,21 @@ function M.Build(opts)
 				end
 			end,
 		})
+		function overlayWrapper:set(on)
+			on = on == true
+			if vOverlay and vOverlay.Button and vOverlay.Button.Enabled ~= on and type(vOverlay.Button.Toggle) == "function" then
+				vOverlay.Button:Toggle()
+			end
+			switchState.enabled = on
+			overlayWrapper.enabled = on
+		end
+		function overlayWrapper:flip(forceState)
+			if forceState ~= nil then
+				overlayWrapper:set(forceState)
+			elseif vOverlay and vOverlay.Button and type(vOverlay.Button.Toggle) == "function" then
+				vOverlay.Button:Toggle()
+			end
+		end
 		function overlayWrapper:clean(obj)
 			if overlayWrapper._raw and type(overlayWrapper._raw.Clean) == "function" then
 				overlayWrapper._raw:Clean(obj)
@@ -603,6 +650,13 @@ function M.Build(opts)
 				slinky:clean(obj)
 			end
 			return obj
+		end
+		if vOverlay then
+			attachOptionMethods(overlayWrapper, vOverlay)
+		end
+		if opts.registerModule then
+			local regKey = opts.moduleKey or overlayWrapper.name
+			slinky.modules[regKey] = overlayWrapper
 		end
 		return overlayWrapper
 	end

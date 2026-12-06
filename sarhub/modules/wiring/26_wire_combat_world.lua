@@ -978,7 +978,7 @@ local function wireKillaura(runtimeCtx, modules, motionTracker, targetScannerCtx
 				bedwars.SwordController.lastSwing = os.clock()
 			end
 			if targetinfo and targetinfo.Targets then
-				local expiry = os.clock() + 5
+				local expiry = os.clock() + 1.5
 				local key = targetEnt or sharedCombatState.KillauraTarget or targetChar
 				if key then
 					targetinfo.Targets[key] = expiry

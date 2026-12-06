@@ -173,6 +173,7 @@ local EXTRA_PACKS = {
 	"modules/pw_extra/visuals_extra.lua",
 	"modules/pw_extra/projectile_aimbot.lua",
 	"modules/pw_extra/target_info.lua",
+	"modules/pw_extra/combat_debug.lua",
 	"modules/pw_extra/missing_a_combat.lua",
 	"modules/pw_extra/missing_a_move.lua",
 	"modules/pw_extra/missing_b_visuals.lua",

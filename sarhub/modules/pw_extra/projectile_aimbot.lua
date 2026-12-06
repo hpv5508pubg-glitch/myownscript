@@ -18,13 +18,23 @@ shared.__SarHub_SilentAim = shared.__SarHub_SilentAim or {
 	active = false,
 	targetPos = nil,
 	rawTargetPos = nil,
+	targetEntity = nil,
 	origin = nil,
 	speed = DEFAULT_SPEED,
 	gravity = DEFAULT_GRAVITY,
 	predicted = false,
 	source = nil,
 	solveForOrigin = nil,
+	lastHookKind = nil,
+	lastRedirectAt = 0,
 }
+
+local function notifyDebugCapture(kind, data)
+	local dbg = shared and shared.__SarHub_DebugCapture
+	if type(dbg) == "table" and dbg.active and type(dbg.onEvent) == "function" then
+		pcall(dbg.onEvent, kind, data)
+	end
+end
 
 local function computeAimDirection(shootOrigin, st)
 	local tpos = st.targetPos
@@ -120,8 +130,10 @@ local function installMetamethodHooks()
 	local function namecallHook(self, ...)
 		local st = shared.__SarHub_SilentAim
 		local method = getnamecallmethod()
-		if st and st.active and st.targetPos and typeof(self) == "Instance"
-			and (method == "FireServer" or method == "InvokeServer") then
+		local dbg = shared and shared.__SarHub_DebugCapture
+		local debugActive = type(dbg) == "table" and dbg.active == true and type(dbg.onEvent) == "function"
+		local isRemoteCall = typeof(self) == "Instance" and (method == "FireServer" or method == "InvokeServer")
+		if isRemoteCall and st and st.active and st.targetPos then
 			local nl = self.Name:lower()
 			if nl == "projectilefire" or nl:find("proj", 1, true) or nl:find("shoot", 1, true)
 				or nl:find("fire", 1, true) or nl:find("launch", 1, true) or nl:find("bow", 1, true)
@@ -143,6 +155,8 @@ local function installMetamethodHooks()
 					if unitDir then
 						args[5] = aimPoint or (shootOrigin + unitDir * 1000)
 						args[6] = unitDir * velMag
+						st.lastHookKind = "ProjectileFire"
+						st.lastRedirectAt = os.clock()
 					end
 				else
 					local shootOrigin = st.origin or rootOrigin or camOrigin or Vector3.zero
@@ -168,10 +182,18 @@ local function installMetamethodHooks()
 								redirectVecTable(a, shootOrigin, resolvedTarget)
 							end
 						end
+						st.lastHookKind = "Remote:" .. self.Name
+						st.lastRedirectAt = os.clock()
 					end
+				end
+				if debugActive then
+					pcall(dbg.onEvent, "remote", { remote = self.Name, method = method, redirected = true, args = args })
 				end
 				return oldNamecall(self, table.unpack(args, 1, args.n))
 			end
+		end
+		if debugActive and isRemoteCall then
+			pcall(dbg.onEvent, "remote", { remote = self.Name, method = method, redirected = false, args = table.pack(...) })
 		end
 		return oldNamecall(self, ...)
 	end
@@ -385,9 +407,12 @@ return {
 		local lplr = Players.LocalPlayer
 
 		local mod
-		local modeDropdown, triggerDropdown, fovSlider, rangeSlider, targetsFilter
-		local predictionToggle, smoothingSlider, handCheckToggle, firstPersonToggle
+		local modeDropdown, triggerDropdown, priorityDropdown, fovSlider, rangeSlider, targetsFilter
+		local predictionToggle, fullChargeToggle, smoothingSlider, handCheckToggle, firstPersonToggle
 		local partDropdown, fovCircleToggle
+
+		local FOV_IDLE_COLOR = Color3.fromRGB(255, 255, 255)
+		local FOV_LOCK_COLOR = Color3.fromRGB(56, 215, 255)
 
 		local fovCircle = nil
 		local inputEndedConn = nil
@@ -395,6 +420,65 @@ return {
 		local hookedCtrl = nil
 		local origCalc = nil
 		local origLaunch = nil
+
+		local function isBowLikeWeapon(itemType)
+			local bedwars = ctx.bedwars
+			local itemMeta = type(itemType) == "string" and bedwars and bedwars.ItemMeta and bedwars.ItemMeta[itemType] or nil
+			local src = itemMeta and itemMeta.projectileSource
+			local maxCharge = type(src) == "table" and (tonumber(src.maxStrengthChargeSec) or tonumber(src.chargeTime) or tonumber(src.drawTimeSeconds)) or nil
+			if maxCharge then
+				return true, maxCharge
+			end
+			if type(itemType) == "string" then
+				local nl = itemType:lower()
+				if nl:find("bow", 1, true) or nl:find("slingshot", 1, true) then
+					return true, 1
+				end
+			end
+			return false, 1
+		end
+
+		local function applyFullChargeIfEnabled(projCtrl, handler, ...)
+			if not (fullChargeToggle and fullChargeToggle.enabled and type(handler) == "table") then
+				return
+			end
+			local maxCharge = nil
+			local matched = false
+			local argc = select("#", ...)
+			for i = 1, argc do
+				local cand = select(i, ...)
+				local name = (type(cand) == "string" and cand) or (typeof(cand) == "Instance" and cand.Name) or nil
+				if name then
+					local isBow, mc = isBowLikeWeapon(name)
+					if isBow then
+						matched = true
+						maxCharge = mc
+						break
+					end
+				end
+			end
+			if not matched then
+				local hand = getHandInfo(ctx)
+				local hName = hand and (hand.itemType or (hand.tool and hand.tool.Name)) or nil
+				local isBow, mc = isBowLikeWeapon(hName)
+				if isBow then
+					matched = true
+					maxCharge = mc
+				end
+			end
+			if not matched then
+				return
+			end
+			handler.velocityMultiplier = 1
+			handler.drawDurationSeconds = math.max(tonumber(handler.drawDurationSeconds) or 0, maxCharge or 1)
+			if projCtrl and type(projCtrl.getChargeTime) == "function"
+				and tonumber(projCtrl.overchargeStartTime) and projCtrl.overchargeStartTime > 0 then
+				local ok, ct = pcall(projCtrl.getChargeTime, projCtrl)
+				if ok and tonumber(ct) and ct > 0 then
+					projCtrl.overchargeStartTime = tick() - ct - 0.05
+				end
+			end
+		end
 
 		local function destroyCircle()
 			if fovCircle then
@@ -433,11 +517,15 @@ return {
 			if type(projCtrl.calculateImportantLaunchValues) == "function" then
 				origCalc = projCtrl.calculateImportantLaunchValues
 				projCtrl.calculateImportantLaunchValues = function(self, projectileHandler, isPreviewBool, tool, ...)
+					if isPreviewBool ~= true then
+						applyFullChargeIfEnabled(self, projectileHandler, tool)
+					end
 					local res = origCalc(self, projectileHandler, isPreviewBool, tool, ...)
 					if isPreviewBool == true then
 						return res
 					end
 					local st = shared.__SarHub_SilentAim
+					local redirected = false
 					if st and st.active and st.targetPos and type(res) == "table" and typeof(res.initialVelocity) == "Vector3" then
 						local launchOrigin = typeof(res.positionFrom) == "Vector3" and res.positionFrom or st.origin
 						local launchSpeed = res.initialVelocity.Magnitude
@@ -445,8 +533,17 @@ return {
 						local unitDir = resolveDirection(launchOrigin, launchSpeed > 1 and launchSpeed or st.speed, launchGrav, st)
 						if unitDir then
 							res.initialVelocity = unitDir * launchSpeed
+							redirected = true
+							st.lastHookKind = "CalcLaunch"
+							st.lastRedirectAt = os.clock()
 						end
 					end
+					notifyDebugCapture("projCtrl", {
+						fn = "calculateImportantLaunchValues",
+						redirected = redirected,
+						fullCharge = fullChargeToggle and fullChargeToggle.enabled == true,
+						speed = type(res) == "table" and typeof(res.initialVelocity) == "Vector3" and res.initialVelocity.Magnitude or nil,
+					})
 					return res
 				end
 			end
@@ -454,15 +551,26 @@ return {
 			if type(projCtrl.launchProjectile) == "function" then
 				origLaunch = projCtrl.launchProjectile
 				projCtrl.launchProjectile = function(self, itemType, arg3, projectileHandler, tool, ...)
+					applyFullChargeIfEnabled(self, projectileHandler, tool, itemType, arg3)
 					local st = shared.__SarHub_SilentAim
+					local redirected = false
 					if st and st.active and st.targetPos and type(projectileHandler) == "table" then
 						local launchOrigin = st.origin
 						local unitDir = resolveDirection(launchOrigin, st.speed, st.gravity, st)
 						if launchOrigin and unitDir then
 							projectileHandler.lockedAimPoint = nil
 							projectileHandler.targetPoint = launchOrigin + unitDir * 1200
+							redirected = true
+							st.lastHookKind = "LaunchProj"
+							st.lastRedirectAt = os.clock()
 						end
 					end
+					notifyDebugCapture("projCtrl", {
+						fn = "launchProjectile",
+						itemType = itemType,
+						redirected = redirected,
+						velocityMult = type(projectileHandler) == "table" and projectileHandler.velocityMultiplier or nil,
+					})
 					return origLaunch(self, itemType, arg3, projectileHandler, tool, ...)
 				end
 			end
@@ -474,8 +582,12 @@ return {
 				st.active = false
 				st.targetPos = nil
 				st.rawTargetPos = nil
+				st.targetEntity = nil
 				st.origin = nil
 				st.solveForOrigin = nil
+			end
+			if fovCircle then
+				fovCircle.Color = FOV_IDLE_COLOR
 			end
 		end
 
@@ -507,7 +619,7 @@ return {
 					return
 				end
 
-				local mode = modeDropdown and modeDropdown.value or "Hybrid"
+				local mode = modeDropdown and modeDropdown.value or "Silent"
 				if mode == "Hybrid" or mode == "Silent" then
 					installMetamethodHooks()
 					ensureProjCtrlHooks()
@@ -519,7 +631,7 @@ return {
 
 				if not inputEndedConn and UserInputService.InputEnded then
 					inputEndedConn = UserInputService.InputEnded:Connect(function(input)
-						local curMode = modeDropdown and modeDropdown.value or "Hybrid"
+						local curMode = modeDropdown and modeDropdown.value or "Silent"
 						if curMode ~= "Flick" or input.UserInputType ~= Enum.UserInputType.MouseButton1 then
 							return
 						end
@@ -662,7 +774,8 @@ return {
 						)
 					end
 
-					local bestEnt, bestPart, bestAngle, bestAimPos, bestPred = nil, nil, halfFovRad, nil, false
+					local priorityMode = priorityDropdown and priorityDropdown.value or "Players first"
+					local bestEnt, bestPart, bestAngle, bestAimPos, bestPred, bestIsPlayer = nil, nil, halfFovRad, nil, false, nil
 					for _, ent in ipairs((entitylib and entitylib.List) or {}) do
 						if ent and ent.Targetable and not ent.Friend and ent.RootPart and ent.Humanoid and ent.Humanoid.Health > 0
 							and not (entitylib.isFriendlyNpc and entitylib.isFriendlyNpc(ent.Character, lplr)) then
@@ -674,7 +787,19 @@ return {
 									local dist = delta.Magnitude
 									if dist > 0.01 and dist <= maxRange then
 										local angle = math.acos(math.clamp(look:Dot(delta.Unit), -1, 1))
-										if angle <= bestAngle then
+										local canBeat = false
+										if angle <= halfFovRad then
+											if bestIsPlayer == nil then
+												canBeat = true
+											elseif priorityMode == "Players first" and isPlayer ~= bestIsPlayer then
+												canBeat = isPlayer
+											elseif priorityMode == "NPCs first" and isPlayer ~= bestIsPlayer then
+												canBeat = not isPlayer
+											else
+												canBeat = angle < bestAngle
+											end
+										end
+										if canBeat then
 											local solved, flightTime = solveTargetFor(ent, aimPart, shootOrigin, speed, gravity)
 											local candPos = solved or aimPart.Position
 											local candPred = solved ~= nil
@@ -692,6 +817,7 @@ return {
 												bestPart = aimPart
 												bestAimPos = candPos
 												bestPred = candPred
+												bestIsPlayer = isPlayer
 											end
 										end
 									end
@@ -711,12 +837,16 @@ return {
 						return
 					end
 
-					lastBestPos = bestAimPos
-					if ctx.targetinfo and ctx.targetinfo.Targets then
-						ctx.targetinfo.Targets[bestEnt] = os.clock() + 1
+					if fovCircle then
+						fovCircle.Color = FOV_LOCK_COLOR
 					end
 
-					local curMode = modeDropdown and modeDropdown.value or "Hybrid"
+					lastBestPos = bestAimPos
+					if ctx.targetinfo and ctx.targetinfo.Targets then
+						ctx.targetinfo.Targets[bestEnt] = os.clock() + 1.5
+					end
+
+					local curMode = modeDropdown and modeDropdown.value or "Silent"
 					if curMode == "Hybrid" or curMode == "Silent" then
 						installMetamethodHooks()
 						ensureProjCtrlHooks()
@@ -724,6 +854,7 @@ return {
 						st.active = true
 						st.targetPos = bestAimPos
 						st.rawTargetPos = bestPart.Position
+						st.targetEntity = bestEnt
 						st.origin = shootOrigin
 						st.speed = speed
 						st.gravity = gravity
@@ -752,6 +883,9 @@ return {
 						end
 					else
 						clearSilentState()
+						if fovCircle then
+							fovCircle.Color = FOV_LOCK_COLOR
+						end
 					end
 
 					if (curMode == "Hybrid" or curMode == "Camera") and (triggerDown or triggerMode == "Always") then
@@ -767,12 +901,14 @@ return {
 			end,
 		})
 
-		modeDropdown = mod:dropdown("Mode", { choices = { "Hybrid", "Silent", "Camera", "Flick" } })
+		modeDropdown = mod:dropdown("Mode", { choices = { "Silent", "Hybrid", "Camera", "Flick" }, default = "Silent" })
 		triggerDropdown = mod:dropdown("Trigger", { choices = { "Always", "Hold LMB", "Hold RMB" } })
+		priorityDropdown = mod:dropdown("Target Priority", { choices = { "Players first", "NPCs first", "Closest Angle" }, default = "Players first" })
 		fovSlider = mod:slider("FOV", { min = 1, max = 360, default = 90, suffix = "°" })
 		rangeSlider = mod:slider("Range", { min = 10, max = 500, default = 250, suffix = "m" })
 		targetsFilter = mod:targets({ players = true, npcs = true, walls = true })
 		predictionToggle = mod:toggle("Prediction", { default = true })
+		fullChargeToggle = mod:toggle("Force Full Charge", { default = false })
 		smoothingSlider = mod:slider("Smoothing", { min = 1, max = 20, default = 6 })
 		handCheckToggle = mod:toggle("Hand check", { default = true })
 		firstPersonToggle = mod:toggle("1st Person Only", { default = false })

@@ -144,6 +144,8 @@ function bridge.probeLiveBedwars(safeRequire)
 	local itemMetaMod = safeRequire(tsFolder:FindFirstChild("item") and tsFolder.item:FindFirstChild("item-meta"))
 	local projMetaMod = safeRequire(tsFolder:FindFirstChild("projectile") and tsFolder.projectile:FindFirstChild("projectile-meta"))
 	local invUtilMod = safeRequire(tsFolder:FindFirstChild("inventory") and tsFolder.inventory:FindFirstChild("inventory-util"))
+	local kitMetaMod = safeRequire(tsFolder:FindFirstChild("games") and tsFolder.games:FindFirstChild("bedwars")
+		and tsFolder.games.bedwars:FindFirstChild("kit") and tsFolder.games.bedwars.kit:FindFirstChild("bedwars-kit-meta"))
 	local combatConstMod = safeRequire(tsFolder:FindFirstChild("combat") and tsFolder.combat:FindFirstChild("combat-constant"))
 	local bowConstMod = safeRequire(tsFolder:FindFirstChild("item") and tsFolder.item:FindFirstChild("bow-constants"))
 	local entityUtilMod = safeRequire(tsFolder:FindFirstChild("entity") and tsFolder.entity:FindFirstChild("entity-util"))
@@ -167,6 +169,7 @@ function bridge.probeLiveBedwars(safeRequire)
 		and nodeMods["@rbxts"].net:FindFirstChild("out") and nodeMods["@rbxts"].net.out:FindFirstChild("_NetManaged")) or nil
 	probed.ItemMeta = itemMetaMod and itemMetaMod.items or nil
 	probed.ProjectileMeta = projMetaMod and projMetaMod.ProjectileMeta or nil
+	probed.BedwarsKitMeta = kitMetaMod and kitMetaMod.BedwarsKitMeta or nil
 	probed.InvUtil = invUtilMod and invUtilMod.InventoryUtil or nil
 	probed.CombatConstant = combatConstMod and combatConstMod.CombatConstant or nil
 	probed.BowConstantsTable = bowConstMod and (bowConstMod.BowConstants or bowConstMod) or nil
@@ -375,6 +378,7 @@ function bridge.buildRuntimeContext(opts)
 	local bedwars = setmetatable({
 		ItemMeta = probed.ItemMeta or {},
 		ProjectileMeta = probed.ProjectileMeta or {},
+		BedwarsKitMeta = probed.BedwarsKitMeta or {},
 		CombatConstant = probed.CombatConstant,
 		BowConstantsTable = probed.BowConstantsTable,
 		EntityUtil = probed.EntityUtil,
@@ -561,6 +565,8 @@ function bridge.buildRuntimeContext(opts)
 		uipallet = slinky.libraries.uipallet,
 		genv = type(getgenv) == "function" and getgenv() or {},
 		requireFn = identity.safeRequire,
+		log = log,
+		probed = probed,
 		modules = opts.modulesMap,
 		notif = function(title, text, dur, kind) slinky:notify(title, text, dur, kind) end,
 		switchItem = switchItem,
