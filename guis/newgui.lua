@@ -4364,6 +4364,12 @@ function vape:Load(skipgui, profile)
 				end
 			end
 		end
+	elseif type(profile) == 'string' and usableProfileName(profile) then
+		self.Profile = profile
+		if self.ProfileLabel then
+			self.ProfileLabel.Text = #self.Profile > 10 and self.Profile:sub(1, 10)..'...' or self.Profile
+			self.ProfileLabel.Size = UDim2.fromOffset(getfontbounds(self.ProfileLabel.Text, self.ProfileLabel.TextSize, self.ProfileLabel.Font).X + 16, 24)
+		end
 	end
 
 	if not self.Categories.Profiles:GetValue('default') then

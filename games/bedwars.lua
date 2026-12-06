@@ -194,6 +194,7 @@ end
 --------------------------------------------------------------------------------
 -- COMBAT : Kill Aura
 --------------------------------------------------------------------------------
+if not ctx.IsLobby then
 do
     local AttackRange, SwingRange, AutoCooldown, DelayOpt, FOVOpt, MaxTargets
     local PriorityOpt, TargetsOpt, AutoEquip, SwingAnim, FaceTarget
@@ -651,6 +652,7 @@ do
     SpeedOpt = SpinBot:CreateSlider({ Name = "Speed (deg/s)", Min = 30, Max = 2000, Default = 720, Decimal = 1 })
     DirOpt = SpinBot:CreateDropdown({ Name = "Direction", List = { "Left", "Right" } })
 end
+end
 
 --------------------------------------------------------------------------------
 -- MOVE : NoSlow & Velocity / Speed
@@ -1106,6 +1108,7 @@ end
 --------------------------------------------------------------------------------
 -- VISUAL : Enhanced Pistonware Target Info (Kit Badge + 5x18x18 Icons + Far Aim)
 --------------------------------------------------------------------------------
+if not ctx.IsLobby then
 do
     local TargetInfoOverlay = vape.Categories["Target Info"]
     local FightRange = TargetInfoOverlay:CreateSlider({ Name = "Fight range", Min = 8, Max = 30, Default = 18, Decimal = 1 })
@@ -1363,6 +1366,7 @@ do
     LuckyOpt = BlockESP:CreateToggle({ Name = "Lucky Blocks", Default = true })
     TrapsOpt = BlockESP:CreateToggle({ Name = "Traps", Default = true })
     OresOpt = BlockESP:CreateToggle({ Name = "Iron Ore", Default = false })
+end
 end
 
 --------------------------------------------------------------------------------
@@ -1765,7 +1769,10 @@ pcall(function()
     end)
 end)
 
-pcall(function() vape:Load() end)
+pcall(function() vape:Load(nil, ctx.Profile) end)
+if type(ctx.Profile) == "string" and ctx.Profile ~= "" and (type(vape.Profile) ~= "string" or vape.Profile == "" or vape.Profile == "default") then
+    vape.Profile = ctx.Profile
+end
 vape.Loaded = true
 if vape.AllowSaving then vape:AllowSaving() else vape.SaveBlocked = nil end
 

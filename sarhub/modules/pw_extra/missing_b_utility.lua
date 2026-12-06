@@ -426,15 +426,15 @@ function UtilityB.Init(ctx)
 	end
 
 	-- =========================================================================
-	-- 7. ClaimRewards (Minigames)
+	-- 7. ClaimRewards (Utility)
 	-- =========================================================================
-	if not hasModule(slinky, "ClaimRewards") then
+	if utilityCat and not hasModule(slinky, "ClaimRewards") then
 		local mod
 		local dailyToggle
 		local achieveToggle
 		local milestoneToggle
 
-		mod = minigamesCat:module("ClaimRewards", {
+		mod = utilityCat:module("ClaimRewards", {
 			toggled = function(on)
 				if not on then
 					return

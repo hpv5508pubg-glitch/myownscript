@@ -42,8 +42,21 @@ local function fetchNewGuiSource()
 	return nil, tostring(body)
 end
 
+local function ensureProfileFolders()
+	if type(isfolder) ~= "function" or type(makefolder) ~= "function" then
+		return
+	end
+	for _, dir in ipairs({ "pistonware", "pistonware/profiles" }) do
+		local okEx, exists = pcall(isfolder, dir)
+		if not (okEx and exists) then
+			pcall(makefolder, dir)
+		end
+	end
+end
+
 local function loadVape()
 	restoreIdentity()
+	ensureProfileFolders()
 	local src, label = fetchNewGuiSource()
 	if not src then
 		error("[wrench_adapter] Failed to fetch guis/newgui.lua: " .. tostring(label))
@@ -484,11 +497,12 @@ local function attachOptionMethods(target, vComp)
 	end
 end
 
-local function wrapModule(slinky, vCat, nameOrProps, propsMaybe)
+local function wrapModule(slinky, vCat, nameOrProps, propsMaybe, catName)
 	local name, opts = parseNameAndProps(nameOrProps, propsMaybe)
 	local cb = opts.toggled or opts.callback
 	local mod = {
 		name = name,
+		category = catName or (vCat and vCat.Name) or nil,
 		enabled = opts.default == true,
 		options = {},
 		_conns = {},
@@ -545,9 +559,14 @@ local M = {}
 function M.Build(opts)
 	opts = opts or {}
 	local vape = loadVape()
+	if opts.place ~= nil then
+		vape.Place = opts.place
+	end
 	local slinky = {
 		_vape = vape,
 		gui = vape.MainGui or vape.gui,
+		place = vape.Place,
+		profile = vape.Profile or "default",
 		menuOpen = false,
 		loaded = false,
 		modules = {},
@@ -557,6 +576,55 @@ function M.Build(opts)
 		libraries = vape.Libraries or {},
 		_cleanups = {},
 	}
+
+	function slinky:setPlace(placeId)
+		slinky.place = placeId
+		vape.Place = placeId
+	end
+
+	function slinky:remove(name)
+		local mod = slinky.modules[name]
+		if not mod then return end
+		slinky.modules[name] = nil
+		slinky.moduleCount = math.max((slinky.moduleCount or 1) - 1, 0)
+		if type(vape.Remove) == "function" then
+			pcall(vape.Remove, vape, name)
+		end
+	end
+
+	function slinky:load(profile)
+		ensureProfileFolders()
+		if slinky.place ~= nil then
+			vape.Place = slinky.place
+		end
+		local hasCustom = type(profile) == "string" and profile ~= ""
+		if hasCustom then
+			vape.Profile = profile
+			slinky.profile = profile
+		end
+		if type(vape.Load) == "function" then
+			pcall(vape.Load, vape, nil, profile)
+		end
+		if hasCustom and (type(vape.Profile) ~= "string" or vape.Profile == "" or vape.Profile == "default") then
+			vape.Profile = profile
+		end
+		vape.Loaded = true
+		if type(vape.AllowSaving) == "function" then
+			pcall(vape.AllowSaving, vape)
+		else
+			vape.SaveBlocked = nil
+		end
+		slinky.profile = vape.Profile or profile or slinky.profile
+		return slinky.profile
+	end
+
+	function slinky:save()
+		ensureProfileFolders()
+		if type(vape.Save) ~= "function" then return false end
+		if type(vape.CanSave) == "function" and not vape:CanSave() then return false end
+		local ok, res = pcall(vape.Save, vape)
+		return ok and res ~= false
+	end
 
 	function slinky:clean(obj)
 		if type(vape.Clean) == "function" then
@@ -670,6 +738,7 @@ function M.Build(opts)
 	end
 
 	function slinky:uninject()
+		slinky.loaded = nil
 		restoreIdentity()
 		if type(vape.Uninject) == "function" then
 			pcall(vape.Uninject, vape)
@@ -700,7 +769,7 @@ function M.Build(opts)
 		end
 		local cat = { name = catName, _raw = vCat }
 		function cat:module(modName, modOpts)
-			return wrapModule(slinky, vCat, modName, modOpts)
+			return wrapModule(slinky, vCat, modName, modOpts, catName)
 		end
 		rawset(slinky.categories, catName, cat)
 		return cat

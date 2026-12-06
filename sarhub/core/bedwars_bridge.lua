@@ -14,6 +14,211 @@ local Workspace = game:GetService("Workspace")
 
 local bridge = {}
 
+local BEDWARS_GAME_ID = 2619619496
+local LOBBY_PLACE_ID = 6872265039
+local MATCH_PLACE_ID = 6872274481
+local MATCH_PLACES = {
+	[6872274481] = true,
+	[8444591321] = true,
+	[8560631822] = true,
+}
+local QUEUE_ALIAS = {
+	Solos = "bedwars_to1",
+	Doubles = "bedwars_to2",
+	Squads = "bedwars_to4",
+	["5v5"] = "bedwars_5v5",
+}
+local LOBBY_EVENTS_NAME = "events-@easy-games/lobby:shared/event/lobby-events@getEvents.Events"
+
+function bridge.resolvePlace(placeIdArg, gameIdArg)
+	local pid = tonumber(placeIdArg ~= nil and placeIdArg or game.PlaceId) or 0
+	local gid = tonumber(gameIdArg ~= nil and gameIdArg or game.GameId) or 0
+	local isLobby = (pid == LOBBY_PLACE_ID)
+	local isMatch = (not isLobby) and (MATCH_PLACES[pid] == true or gid == BEDWARS_GAME_ID)
+	return {
+		placeId = pid,
+		gameId = gid,
+		place = isLobby and LOBBY_PLACE_ID or (isMatch and MATCH_PLACE_ID or pid),
+		branch = isLobby and "lobby" or (isMatch and "match" or "universal"),
+		isBedWars = isLobby or isMatch,
+		isLobby = isLobby,
+		isMatch = isMatch,
+	}
+end
+
+function bridge.resolveQueueOnTeleport()
+	local direct = queue_on_teleport
+		or queueonteleport
+		or queueteleport
+		or (type(syn) == "table" and syn.queue_on_teleport)
+		or (type(fluxus) == "table" and fluxus.queue_on_teleport)
+	if type(direct) == "function" then
+		return direct
+	end
+	local envs = type(_G) == "table" and { _G } or {}
+	for _, getter in ipairs({ getgenv, getrenv }) do
+		if type(getter) == "function" then
+			local ok, envTbl = pcall(getter)
+			if ok and type(envTbl) == "table" then
+				table.insert(envs, envTbl)
+			end
+		end
+	end
+	for _, e in ipairs(envs) do
+		for _, key in ipairs({ "queue_on_teleport", "queueonteleport", "queueteleport" }) do
+			if type(e[key]) == "function" then
+				return e[key]
+			end
+		end
+		for _, ns in ipairs({ "syn", "fluxus" }) do
+			local tbl = e[ns]
+			if type(tbl) == "table" and type(tbl.queue_on_teleport) == "function" then
+				return tbl.queue_on_teleport
+			end
+		end
+	end
+	return nil
+end
+
+function bridge.wireTeleportReexecute(opts)
+	opts = opts or {}
+	local slinky = opts.slinky
+	local lplr = opts.lplr or Players.LocalPlayer
+	local log = opts.log
+	local connKey = opts.connKey or "__SarHubTeleportConn"
+	local prevConn = shared and rawget(shared, connKey)
+	if prevConn and type(prevConn.Disconnect) == "function" then
+		pcall(function() prevConn:Disconnect() end)
+		rawset(shared, connKey, nil)
+	end
+	if not (lplr and lplr.OnTeleport and type(lplr.OnTeleport.Connect) == "function") then
+		return nil
+	end
+
+	local uid = tostring((lplr and lplr.UserId) or 0)
+	local tokenPath = (opts.tokenPrefix or "pistonware/sarhub_tp_") .. uid .. ".txt"
+	local fallbackTokenPath = "sarhub_tp_" .. uid .. ".txt"
+	local teleportedServers = false
+
+	if slinky and type(slinky.clean) == "function" then
+		slinky:clean(function()
+			if shared and rawget(shared, connKey) then
+				rawset(shared, connKey, nil)
+			end
+			if not teleportedServers and type(writefile) == "function" then
+				pcall(writefile, tokenPath, "")
+				pcall(writefile, fallbackTokenPath, "")
+			end
+		end)
+	end
+
+	local function buildPayload(activeTokenPath, tokenValue)
+		local url = tostring(opts.mainUrl or "https://raw.githubusercontent.com/hpv5508pubg-glitch/myownscript/main/sarhub/init.lua")
+		local tpId = tostring(game.JobId or "") .. "-" .. tostring(os.clock()) .. "-" .. tostring(math.random(1, 2147483647))
+		local parts = {
+			"shared.slinkyreload = true",
+			"shared.vapereload = true",
+			"shared.SarHubMainUrl = " .. string.format("%q", url),
+		}
+		if type(opts.baseUrl) == "string" and opts.baseUrl ~= "" then
+			table.insert(parts, "shared.SarHubBaseUrl = " .. string.format("%q", opts.baseUrl))
+		end
+		local prof = (slinky and (slinky.profile or (slinky._vape and slinky._vape.Profile)))
+			or (shared and (shared.SlinkyCustomProfile or shared.VapeCustomProfile))
+		if type(prof) == "string" and prof ~= "" then
+			local qProf = string.format("%q", prof)
+			table.insert(parts, "shared.SlinkyCustomProfile = " .. qProf)
+			table.insert(parts, "shared.VapeCustomProfile = " .. qProf)
+		end
+		table.insert(parts, string.format(
+			"if shared.__SarHubLastTp == %q then return end; shared.__SarHubLastTp = %q",
+			tpId, tpId
+		))
+		if type(activeTokenPath) == "string" and type(tokenValue) == "string" then
+			local qPath, qTok = string.format("%q", activeTokenPath), string.format("%q", tokenValue)
+			table.insert(parts, string.format(
+				"if type(readfile) == 'function' then local okT, curT = pcall(readfile, %s); if okT and curT ~= %s then return end; if type(writefile) == 'function' then pcall(writefile, %s, '') end end",
+				qPath, qTok, qPath
+			))
+		end
+		table.insert(parts, [=[
+do
+	local url = shared.SarHubMainUrl or "https://raw.githubusercontent.com/hpv5508pubg-glitch/myownscript/main/sarhub/init.lua"
+	local chunk
+	if type(readfile) == "function" then
+		for _, p in ipairs({ "sarhub/init.lua", "myownscript-repo/sarhub/init.lua" }) do
+			local okEx = (type(isfile) ~= "function") or select(2, pcall(isfile, p)) == true
+			if okEx then
+				local okR, body = pcall(readfile, p)
+				if okR and type(body) == "string" and body ~= "" then
+					local okC, fn = pcall(loadstring, body, "=" .. p)
+					if okC and type(fn) == "function" then chunk = fn; break end
+				end
+			end
+		end
+	end
+	if not chunk then
+		for attempt = 1, 3 do
+			local ok, body = pcall(function() return game:HttpGet(url, true) end)
+			if ok and type(body) == "string" and body ~= "" and body ~= "404: Not Found" then
+				local okC, fn = pcall(loadstring, body, "=sarhub/init.lua")
+				if okC and type(fn) == "function" then chunk = fn; break end
+			end
+			if attempt < 3 and task and task.wait then task.wait(attempt) end
+		end
+	end
+	if chunk then return chunk() end
+end]=])
+		return table.concat(parts, "\n")
+	end
+
+	local conn = lplr.OnTeleport:Connect(function(teleportState)
+		local tpEnum = Enum and Enum.TeleportState
+		if teleportState == (tpEnum and tpEnum.Failed) or teleportState == "Failed" then
+			return
+		end
+		if teleportedServers or (shared and shared.SlinkyIndependent) then
+			return
+		end
+		teleportedServers = true
+
+		local activeTokenPath, tokenValue = nil, nil
+		if type(writefile) == "function" then
+			if type(isfolder) == "function" and type(makefolder) == "function" then
+				local okF, ex = pcall(isfolder, "pistonware")
+				if not (okF and ex) then pcall(makefolder, "pistonware") end
+			end
+			local candidate = tostring(game.JobId or "") .. "-" .. tostring(os.clock()) .. "-" .. tostring(math.random(1, 2147483647))
+			if pcall(writefile, tokenPath, candidate) then
+				activeTokenPath, tokenValue = tokenPath, candidate
+			elseif pcall(writefile, fallbackTokenPath, candidate) then
+				activeTokenPath, tokenValue = fallbackTokenPath, candidate
+			end
+		end
+
+		local queueFn = bridge.resolveQueueOnTeleport()
+		if type(queueFn) == "function" then
+			local payload = buildPayload(activeTokenPath, tokenValue)
+			local okQ, errQ = pcall(queueFn, payload)
+			if log and log.logMsg then
+				log.logMsg(okQ and "PASS" or "ERR", "TeleportQueue", okQ and "Queued SarHub auto-reexecute." or tostring(errQ))
+			end
+		elseif slinky and type(slinky.notify) == "function" then
+			pcall(slinky.notify, slinky, "SarHub", "queue_on_teleport unavailable -- re-run loadstring after teleport.", 10, "alert")
+		end
+
+		if slinky and type(slinky.save) == "function" then
+			pcall(slinky.save, slinky)
+		end
+	end)
+
+	if shared then rawset(shared, connKey, conn) end
+	if slinky and type(slinky.clean) == "function" then
+		slinky:clean(conn)
+	end
+	return conn
+end
+
 function bridge.createSignal(log)
 	local listeners = {}
 	local sig = {}
@@ -134,10 +339,17 @@ function bridge.createRunLoops(slinky, log)
 	return loops
 end
 
-function bridge.probeLiveBedwars(safeRequire)
+function bridge.probeLiveBedwars(safeRequire, placeInfo)
 	local lplr = Players.LocalPlayer
 	local tsFolder = ReplicatedStorage:FindFirstChild("TS")
-	local probed = { isLiveMatch = false }
+	local probed = {
+		isLiveMatch = false,
+		place = placeInfo and placeInfo.place or game.PlaceId,
+		branch = placeInfo and placeInfo.branch or "universal",
+		isBedWars = placeInfo and placeInfo.isBedWars == true or false,
+		isLobby = placeInfo and placeInfo.isLobby == true or false,
+		isMatch = placeInfo and placeInfo.isMatch == true or false,
+	}
 	if not tsFolder then return probed end
 
 	local remotesMod = safeRequire(tsFolder:FindFirstChild("remotes"))
@@ -149,6 +361,7 @@ function bridge.probeLiveBedwars(safeRequire)
 	local combatConstMod = safeRequire(tsFolder:FindFirstChild("combat") and tsFolder.combat:FindFirstChild("combat-constant"))
 	local bowConstMod = safeRequire(tsFolder:FindFirstChild("item") and tsFolder.item:FindFirstChild("bow-constants"))
 	local entityUtilMod = safeRequire(tsFolder:FindFirstChild("entity") and tsFolder.entity:FindFirstChild("entity-util"))
+	local queueMetaMod = safeRequire(tsFolder:FindFirstChild("game") and tsFolder.game:FindFirstChild("queue-meta"))
 	local ps = lplr and lplr:FindFirstChild("PlayerScripts")
 	local psTs = ps and ps:FindFirstChild("TS")
 	local clientStoreMod = psTs and safeRequire(psTs:FindFirstChild("ui") and psTs.ui:FindFirstChild("store"))
@@ -174,12 +387,13 @@ function bridge.probeLiveBedwars(safeRequire)
 	probed.CombatConstant = combatConstMod and combatConstMod.CombatConstant or nil
 	probed.BowConstantsTable = bowConstMod and (bowConstMod.BowConstants or bowConstMod) or nil
 	probed.EntityUtil = entityUtilMod and entityUtilMod.EntityUtil or nil
+	probed.QueueMeta = queueMetaMod and queueMetaMod.QueueMeta or nil
 	probed.Store = clientStoreMod and clientStoreMod.ClientStore or nil
 	probed.SyncEvents = syncEventsMod and syncEventsMod.ClientSyncEvents or nil
 	probed.BlockEngine = blockEngMod and blockEngMod.BlockEngine or nil
 	probed.BlockPlacer = blockPlacerMod and blockPlacerMod.BlockPlacer or nil
 	probed.Knit = knitMod
-	probed.isLiveMatch = type(probed.ItemMeta) == "table" and probed.Client ~= nil
+	probed.isLiveMatch = (not probed.isLobby) and type(probed.ItemMeta) == "table" and probed.Client ~= nil
 	return probed
 end
 
@@ -188,7 +402,8 @@ function bridge.buildRuntimeContext(opts)
 	local identity = opts.identity
 	local log = opts.log
 	local lplr = Players.LocalPlayer
-	local probed = bridge.probeLiveBedwars(identity.safeRequire)
+	local placeInfo = opts.placeInfo or bridge.resolvePlace()
+	local probed = bridge.probeLiveBedwars(identity.safeRequire, placeInfo)
 
 	local remotes = {
 		AttackEntity = "SwordHit",
@@ -201,8 +416,16 @@ function bridge.buildRuntimeContext(opts)
 		PickupItem = "PickupItemDrop",
 	}
 
+	local initialMatchState = 0
+	if not placeInfo.isLobby then
+		local okAttr, attrVal = pcall(function() return ReplicatedStorage:GetAttribute("MatchState") end)
+		if okAttr and type(attrVal) == "number" then
+			initialMatchState = attrVal
+		end
+	end
+
 	local store = {
-		matchState = 1,
+		matchState = initialMatchState,
 		hand = nil,
 		tools = {},
 		selectedHand = nil,
@@ -302,7 +525,7 @@ function bridge.buildRuntimeContext(opts)
 			rebuildToolsFromInventory()
 		end
 		if st.Game and st.Game.matchState ~= nil then
-			store.matchState = st.Game.matchState
+			store.matchState = placeInfo.isLobby and 0 or st.Game.matchState
 		end
 	end
 
@@ -316,6 +539,16 @@ function bridge.buildRuntimeContext(opts)
 			if okConn and conn then
 				slinky:clean(function() pcall(function() conn:disconnect() end) end)
 			end
+		end
+	elseif not placeInfo.isLobby and type(ReplicatedStorage.GetAttributeChangedSignal) == "function" then
+		local okSig, sig = pcall(ReplicatedStorage.GetAttributeChangedSignal, ReplicatedStorage, "MatchState")
+		if okSig and sig and type(sig.Connect) == "function" then
+			slinky:clean(sig:Connect(function()
+				local okA, v = pcall(function() return ReplicatedStorage:GetAttribute("MatchState") end)
+				if okA and type(v) == "number" then
+					store.matchState = v
+				end
+			end))
 		end
 	end
 
@@ -379,6 +612,7 @@ function bridge.buildRuntimeContext(opts)
 		ItemMeta = probed.ItemMeta or {},
 		ProjectileMeta = probed.ProjectileMeta or {},
 		BedwarsKitMeta = probed.BedwarsKitMeta or {},
+		QueueMeta = probed.QueueMeta or {},
 		CombatConstant = probed.CombatConstant,
 		BowConstantsTable = probed.BowConstantsTable,
 		EntityUtil = probed.EntityUtil,
@@ -532,7 +766,61 @@ function bridge.buildRuntimeContext(opts)
 		return res
 	end
 
+	local function joinQueue(modeOrSelf, maybeMode)
+		local rawMode = (modeOrSelf == bedwars or type(modeOrSelf) == "table") and maybeMode or modeOrSelf
+		local queueType = QUEUE_ALIAS[rawMode] or rawMode
+		if type(queueType) ~= "string" or queueType == "" then
+			return false
+		end
+		local qc = bedwars.QueueController
+		if qc and type(qc.joinQueue) == "function" then
+			local ok = pcall(qc.joinQueue, qc, queueType)
+			if ok then return true end
+		end
+		local lobbyEvents = ReplicatedStorage:FindFirstChild(LOBBY_EVENTS_NAME)
+		local joinRemote = lobbyEvents and lobbyEvents:FindFirstChild("joinQueue")
+		if joinRemote and type(joinRemote.FireServer) == "function" then
+			return pcall(joinRemote.FireServer, joinRemote, { queueType = queueType })
+		end
+		local node = ReplicatedStorage:FindFirstChild("rbxts_include")
+		for _, step in ipairs({ "node_modules", "@easy-games", "lobby", "out", "shared", "network", "JoinQueue" }) do
+			node = node and node:FindFirstChild(step)
+		end
+		if node and type(node.FireServer) == "function" then
+			return pcall(node.FireServer, node, { queueType = queueType })
+		end
+		return false
+	end
+
+	local function leaveQueue()
+		local qc = bedwars.QueueController
+		if qc and type(qc.leaveQueue) == "function" then
+			local ok = pcall(qc.leaveQueue, qc)
+			if ok then return true end
+		end
+		local lobbyEvents = ReplicatedStorage:FindFirstChild(LOBBY_EVENTS_NAME)
+		local leaveRemote = lobbyEvents and lobbyEvents:FindFirstChild("leaveQueue")
+		if leaveRemote and type(leaveRemote.FireServer) == "function" then
+			return pcall(leaveRemote.FireServer, leaveRemote)
+		end
+		return false
+	end
+
+	bedwars.joinQueue = joinQueue
+	bedwars.leaveQueue = leaveQueue
+
+	local queueTeleportFn = bridge.resolveQueueOnTeleport()
+
 	local runtimeCtx = {
+		place = placeInfo.place,
+		placeId = placeInfo.placeId,
+		gameId = placeInfo.gameId,
+		branch = placeInfo.branch,
+		isBedWars = placeInfo.isBedWars,
+		isLobby = placeInfo.isLobby,
+		isMatch = placeInfo.isMatch,
+		joinQueue = joinQueue,
+		leaveQueue = leaveQueue,
 		playersService = Players,
 		replicatedStorage = ReplicatedStorage,
 		runService = RunService,
@@ -589,9 +877,23 @@ function bridge.buildRuntimeContext(opts)
 		},
 		exec = {
 			Connections = type(getconnections) == "function",
-			Teleport = type(queue_on_teleport or queueonteleport) == "function",
+			Teleport = type(queueTeleportFn) == "function",
+			queueOnTeleport = queueTeleportFn,
 			skip = function() return false end,
-			hide = function() end,
+			hide = function(moduleName, reason)
+				if type(moduleName) ~= "string" then return end
+				local hidden = shared and rawget(shared, "PistonwareHidden")
+				if type(hidden) ~= "table" and shared then
+					hidden = {}
+					rawset(shared, "PistonwareHidden", hidden)
+				end
+				if type(hidden) == "table" then
+					hidden[moduleName] = reason or "not supported on this executor"
+				end
+				if slinky and type(slinky.remove) == "function" and slinky.modules and slinky.modules[moduleName] ~= nil then
+					pcall(slinky.remove, slinky, moduleName)
+				end
+			end,
 		},
 	}
 

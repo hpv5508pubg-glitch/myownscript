@@ -289,7 +289,7 @@ local function InitSkinChanger10493(ctx)
 		end
 	end
 
-	local itemsFolder = replicatedStorage:WaitForChild("Items")
+	local itemsFolder = replicatedStorage:FindFirstChild("Items")
 	local savedHandleByContainer = {}
 	local charWatchConns = {}
 	local vmWatchConns = {}
@@ -451,7 +451,8 @@ local function InitSkinChanger10493(ctx)
 			restoreHandle(container)
 			return
 		end
-		local skinItem = itemsFolder:FindFirstChild(skinId)
+		itemsFolder = itemsFolder or replicatedStorage:FindFirstChild("Items")
+		local skinItem = itemsFolder and itemsFolder:FindFirstChild(skinId)
 		local templateHandle = skinItem and skinItem:FindFirstChild("Handle")
 		if not templateHandle then
 			return
@@ -509,7 +510,8 @@ local function InitSkinChanger10493(ctx)
 			return
 		end
 		if accessory:GetAttribute("ItemSkin") ~= skinId then
-			local skinItem = itemsFolder:FindFirstChild(skinId)
+			itemsFolder = itemsFolder or replicatedStorage:FindFirstChild("Items")
+		local skinItem = itemsFolder and itemsFolder:FindFirstChild(skinId)
 			local templateHandle = skinItem and skinItem:FindFirstChild("Handle")
 			if templateHandle then
 				local meta = bedwars.ItemMeta and bedwars.ItemMeta[accessory.Name]
